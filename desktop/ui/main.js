@@ -6,7 +6,7 @@ document.documentElement.lang = language;
 for (const node of document.querySelectorAll("[data-text]")) node.textContent = text[node.dataset.text];
 for (const node of document.querySelectorAll("[data-label]")) node.setAttribute("aria-label", text[node.dataset.label]);
 
-const states = ["connected", "negotiating", "handshaking", "recovering", "waiting", "failed", "stopped"];
+const states = ["connected", "negotiating", "handshaking", "recovering", "waiting", "offline", "failed", "stopped"];
 
 let snapshot = null;
 let problem = null;
