@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uniman::client::{Host, Plan, Settings, Status, run};
+use uniman::keepalive::Gateway;
 use uniman::platform::FRAME_HEADER;
 use uniman::relays::RelayCache;
 use uniman::session::Session;
@@ -26,6 +27,7 @@ struct FakeHost {
     network_changed: Arc<AtomicBool>,
     dns: Arc<Mutex<Vec<IpAddr>>>,
     route_updates: Arc<AtomicUsize>,
+    gateway: Arc<Mutex<Gateway>>,
 }
 
 impl Host for FakeHost {
@@ -53,6 +55,9 @@ impl Host for FakeHost {
         self.plans.lock().unwrap().push(plan.clone());
         Ok(())
     }
+    fn gateway(&mut self) -> Gateway {
+        *self.gateway.lock().unwrap()
+    }
 }
 
 struct Scenario {
@@ -63,6 +68,7 @@ struct Scenario {
     network_changed: Arc<AtomicBool>,
     dns: Arc<Mutex<Vec<IpAddr>>>,
     route_updates: Arc<AtomicUsize>,
+    gateway: Arc<Mutex<Gateway>>,
     status: Arc<Mutex<Status>>,
     stop: &'static AtomicBool,
     client: std::thread::JoinHandle<Result<(), String>>,
@@ -114,7 +120,7 @@ fn start_with(routing: Routing, server_overrides: Value) -> Scenario {
 }
 
 fn start_through(relays: Relays, routing: Routing, server_overrides: Value) -> Scenario {
-    launch(relays, routing, server_overrides, vec![])
+    launch(Gateway::Unknown, relays, routing, server_overrides, vec![])
 }
 
 fn start_on_network_with_dns(routing: Routing, local_dns: &[&str]) -> Scenario {
@@ -123,10 +129,14 @@ fn start_on_network_with_dns(routing: Routing, local_dns: &[&str]) -> Scenario {
         current: Some(relay_configuration("current")),
         outdated_reply: OutdatedReply::Missing,
     };
-    launch(relays, routing, json!({}), local_dns.iter().map(|server| server.parse().unwrap()).collect())
+    launch(Gateway::Unknown, relays, routing, json!({}), local_dns.iter().map(|server| server.parse().unwrap()).collect())
 }
 
-fn launch(relays: Relays, routing: Routing, server_overrides: Value, local_dns: Vec<IpAddr>) -> Scenario {
+fn start_behind(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: Value) -> Scenario {
+    launch(gateway, relays, routing, server_overrides, vec![])
+}
+
+fn launch(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: Value, local_dns: Vec<IpAddr>) -> Scenario {
     let console = Arc::new(ConsoleState::default());
     let mut answer = Value::Null;
     let configuration = relays.current.clone().map_or(Value::Null, |current| {
@@ -163,6 +173,7 @@ fn launch(relays: Relays, routing: Routing, server_overrides: Value, local_dns: 
     let stop: &'static AtomicBool = Box::leak(Box::default());
     let dns = Arc::new(Mutex::new(local_dns));
     let route_updates = Arc::new(AtomicUsize::new(0));
+    let gateway = Arc::new(Mutex::new(gateway));
     let mut host = FakeHost {
         device,
         plans: Arc::clone(&plans),
@@ -170,6 +181,7 @@ fn launch(relays: Relays, routing: Routing, server_overrides: Value, local_dns: 
         network_changed: Arc::clone(&network_changed),
         dns: Arc::clone(&dns),
         route_updates: Arc::clone(&route_updates),
+        gateway: Arc::clone(&gateway),
     };
     let settings = settings(&broker.url, routing);
     let relays = settings.relays.clone();
@@ -178,7 +190,7 @@ fn launch(relays: Relays, routing: Routing, server_overrides: Value, local_dns: 
     }
     let shared = status.clone();
     let client = std::thread::spawn(move || run(&settings, &mut host, &shared, stop));
-    Scenario { applications, console, plans, mtu, network_changed, dns, route_updates, status, stop, client, relays }
+    Scenario { applications, console, plans, mtu, network_changed, dns, route_updates, gateway, status, stop, client, relays }
 }
 
 fn packet(destination: [u8; 4], marker: u8) -> Vec<u8> {
@@ -211,6 +223,15 @@ impl Scenario {
             assert!(Instant::now() < deadline, "timed out; status {:?}", self.status.lock().unwrap());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn state(&self) -> &'static str {
+        self.status.lock().unwrap().state
+    }
+
+    fn change_gateway(&self, gateway: Gateway) {
+        *self.gateway.lock().unwrap() = gateway;
+        self.network_changed.store(true, Ordering::SeqCst);
     }
 
     fn wait_connected(&self) {
@@ -341,6 +362,7 @@ fn a_failed_attempt_keeps_the_remembered_relays() {
         network_changed: Arc::default(),
         dns: Arc::default(),
         route_updates: Arc::default(),
+        gateway: Arc::default(),
     };
     let settings = settings("http://127.0.0.1:1", Routing::Full);
     let relays = relay_configuration("current");
@@ -379,6 +401,52 @@ fn starts_over_when_outdated_relays_get_no_answer() {
 #[test]
 fn starts_over_when_outdated_relays_lead_nowhere() {
     starts_over_with_current_relays(OutdatedReply::WithoutPath);
+}
+
+#[test]
+fn waits_offline_until_there_is_a_default_route() {
+    let current = Some(relay_configuration("current"));
+    let relays = Relays { remembered: None, current, outdated_reply: OutdatedReply::Missing };
+    let scenario = start_behind(Gateway::Missing, relays, Routing::Full, json!({}));
+    scenario.wait_until(5, |scenario| scenario.state() == "offline");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(scenario.console.connections.load(Ordering::SeqCst), 0);
+    scenario.change_gateway(Gateway::Unknown);
+    scenario.wait_connected();
+    assert!(scenario.round_trips([8, 8, 8, 8], 6));
+    scenario.finish();
+}
+
+#[test]
+fn keeps_the_tunnel_while_offline_and_recovers_without_renegotiating() {
+    let scenario = start(Routing::Full);
+    scenario.wait_connected();
+    scenario.console.is_silent.store(true, Ordering::SeqCst);
+    scenario.change_gateway(Gateway::Missing);
+    scenario.wait_until(3, |scenario| scenario.state() == "offline");
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(scenario.state(), "offline");
+    assert_eq!(scenario.console.connections.load(Ordering::SeqCst), 1);
+    scenario.console.is_silent.store(false, Ordering::SeqCst);
+    scenario.change_gateway(Gateway::Unknown);
+    scenario.wait_connected();
+    assert!(scenario.round_trips([8, 8, 8, 8], 7));
+    assert_eq!(scenario.console.connections.load(Ordering::SeqCst), 1);
+    scenario.finish();
+}
+
+#[test]
+fn pings_the_console_through_the_tunnel_without_an_echo_service() {
+    let scenario = start_with(Routing::Full, json!({"udp_echo_addr": null, "udp_echo_port": null}));
+    scenario.wait_connected();
+    scenario.wait_until(8, |scenario| scenario.console.pings.load(Ordering::SeqCst) >= 2);
+    let mut received = [0; 2048];
+    scenario.applications.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    while let Ok(length) = scenario.applications.recv(&mut received) {
+        assert_ne!(received[FRAME_HEADER + 9..FRAME_HEADER + 10], [1], "ping replies stay with uniman: {length}");
+    }
+    assert!(scenario.round_trips([8, 8, 8, 8], 9));
+    scenario.finish();
 }
 
 #[test]
@@ -576,6 +644,7 @@ fn still_asks_for_connection_without_stun_server() {
         network_changed: Arc::default(),
         dns: Arc::default(),
         route_updates: Arc::default(),
+        gateway: Arc::default(),
     };
     let settings = settings(&broker.url, Routing::Full);
     let stop: &'static AtomicBool = Box::leak(Box::default());

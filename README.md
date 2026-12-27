@@ -33,6 +33,7 @@ UniFi Teleport gets you home without opening a single port. **uniman** does the 
 
 - **A sans-IO core.** One event loop moves packets between the tunnel and UDP. No async runtime and no locks on the packet path.
 - **Survives real life.** Sleep, wake, and Wi-Fi to hotspot: it tries to recover the path within 4 seconds, then renegotiates while the tunnel interface stays up.
+- **Knows when the network is gone.** It pings the default gateway past the tunnel every 10 seconds, and the console through the tunnel when the console has no echo service. If the gateway stops answering, it waits for the network instead of reconnecting in vain, and resumes as soon as the gateway answers. A gateway that never answers pings, like many phone hotspots, does not hold it back.
 - **Leaves nothing behind.** Routes and DNS settings belong to the process. Even after `kill -9` the system cleans them up. On Linux a full tunnel also stops the other network links from answering DNS, so no name lookup leaks past it; if the process is killed, the service gives that back when it starts again.
 - **Shows where your data went.** A speed graph of the last hour, and totals for the session, the day and the month (macOS for now). The daily totals stay on your Mac.
 - **Dual stack.** Finds a path to the console over IPv4 and IPv6, and carries IPv6 through the tunnel when the console assigns an IPv6 address. Without one, a full tunnel refuses IPv6 instead of letting it bypass the tunnel, and programs fall back to IPv4.

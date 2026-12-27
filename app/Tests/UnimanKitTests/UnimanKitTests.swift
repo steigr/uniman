@@ -54,7 +54,7 @@ final class TunnelStatusTests: XCTestCase {
     func testOnlyRestingStatesAreInactive() {
         XCTAssertFalse(TunnelState.stopped.isActive)
         XCTAssertFalse(TunnelState.failed.isActive)
-        for state in [TunnelState.negotiating, .handshaking, .connected, .recovering, .waiting] {
+        for state in [TunnelState.negotiating, .handshaking, .connected, .recovering, .waiting, .offline] {
             XCTAssertTrue(state.isActive)
         }
     }

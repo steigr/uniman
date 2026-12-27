@@ -1,7 +1,7 @@
 import Foundation
 
 public enum TunnelState: String, Decodable {
-    case stopped, negotiating, handshaking, connected, recovering, waiting, failed
+    case stopped, negotiating, handshaking, connected, recovering, waiting, offline, failed
 
     public var isActive: Bool { self != .stopped && self != .failed }
 }
