@@ -1,8 +1,9 @@
 use std::net::IpAddr;
 use uniman::system::{
     Cidr, Routing, interface_commands, ip_commands, is_required_interface_command, linux_default_interface_v4, linux_default_interface_v6,
-    ip_route_commands, linux_default_route_links, off_link, physical_default_interface, resolv_conf_servers, resolvectl_servers,
-    route_changes, route_commands, route_delete_commands, scutil_servers,
+    ip_route_commands, linux_default_route_links, linux_default_route_v4, linux_default_route_v6, off_link,
+    physical_default_interface, physical_default_route, resolv_conf_servers, resolvectl_servers, route_changes, route_commands,
+    route_delete_commands, scutil_servers,
 };
 
 fn cidr(text: &str) -> Cidr {
@@ -124,6 +125,17 @@ fn finds_physical_default_interface_behind_tunnels() {
 }
 
 #[test]
+fn reads_the_gateway_of_the_physical_default_route() {
+    let table = "default            link#30            UCSg                utun4       \n\
+        default            192.168.178.1      UGScg                 en0       \n";
+    assert_eq!(physical_default_route(table), Some(("en0".into(), Some("192.168.178.1".parse().unwrap()))));
+    let ipv6 = "default                                 fe80::1%en0                             UGcg                  en0       \n";
+    assert_eq!(physical_default_route(ipv6), Some(("en0".into(), Some("fe80::1".parse().unwrap()))));
+    let hotspot = "default            link#14            UCSg                  en5       \n";
+    assert_eq!(physical_default_route(hotspot), Some(("en5".into(), None)));
+}
+
+#[test]
 fn builds_linux_interface_and_route_commands() {
     let networks = [cidr("192.168.1.0/24"), cidr("2000::/3")];
     let commands = ip_commands(
@@ -155,6 +167,17 @@ fn finds_linux_default_interface_with_lowest_metric() {
         eth1\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n";
     assert_eq!(linux_default_interface_v4(table).as_deref(), Some("eth0"));
     assert_eq!(linux_default_interface_v4(""), None);
+    assert_eq!(linux_default_route_v4(table), Some(("eth0".into(), Some("172.17.0.1".parse().unwrap()))));
+    let direct = "ppp0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n";
+    assert_eq!(linux_default_route_v4(direct), Some(("ppp0".into(), None)));
+}
+
+#[test]
+fn reads_the_linux_ipv6_next_hop() {
+    let zero = "0".repeat(32);
+    let next_hop = "fe800000000000000000000000000001";
+    let table = format!("{zero} 00 {zero} 00 {next_hop} 00000400 00000001 00000000 00000003 eth0\n");
+    assert_eq!(linux_default_route_v6(&table), Some(("eth0".into(), Some("fe80::1".parse().unwrap()))));
 }
 
 #[test]

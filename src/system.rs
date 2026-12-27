@@ -294,11 +294,18 @@ fn unique(addresses: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
 }
 
 pub fn physical_default_interface(routing_table: &str) -> Option<String> {
+    physical_default_route(routing_table).map(|(interface, _)| interface)
+}
+
+/// Reads `netstat -rn`: the physical default interface and its gateway, if the route has one and not just a link.
+pub fn physical_default_route(routing_table: &str) -> Option<(String, Option<IpAddr>)> {
     routing_table.lines().find_map(|line| {
         let mut columns = line.split_whitespace();
         let is_default = columns.next() == Some("default");
-        let interface = columns.nth(2)?;
-        (is_default && !interface.starts_with("utun")).then(|| interface.to_owned())
+        let gateway = columns.next()?;
+        let interface = columns.nth(1)?;
+        let gateway = gateway.split('%').next().and_then(|address| address.parse().ok());
+        (is_default && !interface.starts_with("utun")).then(|| (interface.to_owned(), gateway))
     })
 }
 
@@ -338,22 +345,36 @@ pub fn is_tunnel_name(interface: &str) -> bool {
 }
 
 pub fn linux_default_interface_v4(table: &str) -> Option<String> {
+    linux_default_route_v4(table).map(|(interface, _)| interface)
+}
+
+/// Reads /proc/net/route: the default interface with the lowest metric and its gateway, if it has one.
+pub fn linux_default_route_v4(table: &str) -> Option<(String, Option<IpAddr>)> {
     let routes = table.lines().filter_map(|line| {
         let columns: Vec<_> = line.split_whitespace().collect();
-        let [interface, "00000000", _, _, _, _, metric, "00000000", ..] = columns[..] else { return None };
-        Some((metric.parse::<u32>().ok()?, interface))
+        let [interface, "00000000", gateway, _, _, _, metric, "00000000", ..] = columns[..] else { return None };
+        let gateway = Ipv4Addr::from(u32::from_str_radix(gateway, 16).ok()?.to_ne_bytes());
+        let gateway = (!gateway.is_unspecified()).then_some(IpAddr::V4(gateway));
+        Some((metric.parse::<u32>().ok()?, interface, gateway))
     });
     lowest_metric(routes)
 }
 
 pub fn linux_default_interface_v6(table: &str) -> Option<String> {
+    linux_default_route_v6(table).map(|(interface, _)| interface)
+}
+
+/// Reads /proc/net/ipv6_route: the usable default interface with the lowest metric and its next hop, if it has one.
+pub fn linux_default_route_v6(table: &str) -> Option<(String, Option<IpAddr>)> {
     const REJECT: u32 = 0x200;
     let routes = table.lines().filter_map(|line| {
         let columns: Vec<_> = line.split_whitespace().collect();
-        let [destination, "00", _, _, _, metric, _, _, flags, interface] = columns[..] else { return None };
+        let [destination, "00", _, _, next_hop, metric, _, _, flags, interface] = columns[..] else { return None };
         let is_usable = u32::from_str_radix(flags, 16).ok()? & REJECT == 0;
         let is_default = destination.bytes().all(|digit| digit == b'0');
-        (is_usable && is_default).then_some((u32::from_str_radix(metric, 16).ok()?, interface))
+        let next_hop = Ipv6Addr::from(u128::from_str_radix(next_hop, 16).ok()?);
+        let gateway = (!next_hop.is_unspecified()).then_some(IpAddr::V6(next_hop));
+        (is_usable && is_default).then_some((u32::from_str_radix(metric, 16).ok()?, interface, gateway))
     });
     lowest_metric(routes)
 }
@@ -370,6 +391,9 @@ pub fn linux_default_route_links(output: &str, tunnel: &str) -> Vec<String> {
         .collect()
 }
 
-fn lowest_metric<'a>(routes: impl Iterator<Item = (u32, &'a str)>) -> Option<String> {
-    routes.filter(|(_, interface)| !is_tunnel_name(interface)).min().map(|(_, interface)| interface.to_owned())
+fn lowest_metric<'a>(routes: impl Iterator<Item = (u32, &'a str, Option<IpAddr>)>) -> Option<(String, Option<IpAddr>)> {
+    routes
+        .filter(|(_, interface, _)| !is_tunnel_name(interface))
+        .min_by_key(|(metric, interface, _)| (*metric, *interface))
+        .map(|(_, interface, gateway)| (interface.to_owned(), gateway))
 }

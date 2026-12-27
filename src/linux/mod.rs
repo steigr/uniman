@@ -3,9 +3,10 @@ pub mod service;
 use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
+use crate::keepalive::Gateway;
 use crate::system::{
-    ip_commands, ip_route_commands, linux_default_interface_v4, linux_default_interface_v6, linux_default_route_links,
-    resolv_conf_servers, off_link, resolvectl_servers, route_changes,
+    ip_commands, ip_route_commands, linux_default_route_links,
+    linux_default_route_v4, linux_default_route_v6, resolv_conf_servers, off_link, resolvectl_servers, route_changes,
 };
 use crate::candidates::interface_networks;
 use crate::unix::{
@@ -45,13 +46,21 @@ pub struct SystemHost {
     network: NetworkWatch,
     uplink_name: Option<String>,
     reverse_path: Option<LooseReversePath>,
+    gateway: Option<Gateway>,
 }
 
 impl Host for SystemHost {
     fn uplink(&mut self) -> Uplink {
         let read = |path| fs::read_to_string(path).unwrap_or_default();
-        let ipv4 = linux_default_interface_v4(&read("/proc/net/route"));
-        let ipv6 = linux_default_interface_v6(&read("/proc/net/ipv6_route"));
+        let ipv4_route = linux_default_route_v4(&read("/proc/net/route"));
+        let ipv6_route = linux_default_route_v6(&read("/proc/net/ipv6_route"));
+        self.gateway = Some(match ipv4_route.as_ref().or(ipv6_route.as_ref()) {
+            None => Gateway::Missing,
+            Some((_, None)) => Gateway::Unknown,
+            Some((_, Some(address))) => Gateway::At(*address),
+        });
+        let ipv4 = ipv4_route.map(|(name, _)| name);
+        let ipv6 = ipv6_route.map(|(name, _)| name);
         let uplink = Uplink {
             ipv4: ipv4.as_deref().and_then(interface_index),
             ipv6: ipv6.as_deref().and_then(interface_index),
@@ -137,6 +146,10 @@ impl Host for SystemHost {
 
     fn network_changed(&mut self) -> bool {
         self.network.has_changed()
+    }
+
+    fn gateway(&mut self) -> Gateway {
+        self.gateway.unwrap_or(Gateway::Unknown)
     }
 }
 
