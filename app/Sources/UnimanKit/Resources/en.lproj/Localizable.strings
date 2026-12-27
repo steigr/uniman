@@ -28,6 +28,7 @@
 "Setting up the tunnel…" = "Setting up the tunnel…";
 "Recovering the connection…" = "Recovering the connection…";
 "Retrying shortly…" = "Retrying shortly…";
+"Waiting for the network…" = "Waiting for the network…";
 "Couldn’t connect" = "Couldn’t connect";
 "Disconnected" = "Disconnected";
 "The service isn’t running" = "The service isn’t running";
