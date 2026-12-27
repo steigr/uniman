@@ -1,8 +1,8 @@
 use std::net::IpAddr;
 use uniman::system::{
     Cidr, Routing, interface_commands, ip_commands, is_required_interface_command, linux_default_interface_v4, linux_default_interface_v6,
-    ip_route_commands, off_link, physical_default_interface, resolv_conf_servers, resolvectl_servers, route_changes, route_commands,
-    route_delete_commands, scutil_servers,
+    ip_route_commands, linux_default_route_links, off_link, physical_default_interface, resolv_conf_servers, resolvectl_servers,
+    route_changes, route_commands, route_delete_commands, scutil_servers,
 };
 
 fn cidr(text: &str) -> Cidr {
@@ -50,7 +50,7 @@ fn full_routing_covers_everything_without_looking_like_a_default_route() {
         assert!(!network.contains("0.0.0.0".parse().unwrap()), "{network}");
         assert!(!network.contains("::".parse().unwrap()), "{network}");
     }
-    assert!(!Routing::Full.networks(&[], false, &[]).iter().any(|network| network.contains("2606:4700::1".parse().unwrap())));
+    assert_eq!(Routing::Full.networks(&[], false, &[]), networks, "IPv6 must not leave past a tunnel without IPv6");
 }
 
 #[test]
@@ -266,4 +266,11 @@ fn notices_requested_ipv6_networks_without_an_ipv6_tunnel() {
     let both = Routing::Split(vec![cidr("10.0.0.0/8"), cidr("fd00::/8")]);
     assert_eq!(both.missing_ipv6(false), (1, false));
     assert_eq!(Routing::Full.missing_ipv6(false), (0, false));
+}
+
+#[test]
+fn finds_the_links_that_answer_every_name_besides_the_tunnel() {
+    let output = "Global: no\nLink 1 (lo): no\nLink 2 (enp1s0): yes\nLink 3 (wlp2s0): yes\nLink 4 (uniman0): yes\nLink 5 (br-(test)): yes\n";
+    assert_eq!(linux_default_route_links(output, "uniman0"), ["enp1s0", "wlp2s0", "br-(test)"]);
+    assert!(linux_default_route_links("", "uniman0").is_empty());
 }
