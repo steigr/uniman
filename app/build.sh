@@ -13,8 +13,9 @@ swift build --package-path app -c release
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 bundle=target/Uniman.app
 rm -rf "$bundle"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
 cp app/.build/release/UnimanApp "$bundle/Contents/MacOS/UnimanApp"
+cp -R app/.build/release/UnimanApp_UnimanKit.bundle "$bundle/Contents/Resources/"
 cp target/release/uniman "$bundle/Contents/Helpers/uniman"
 sed "s/VERSION/$version/" app/Info.plist > "$bundle/Contents/Info.plist"
 codesign --force --sign - "$bundle/Contents/Helpers/uniman"

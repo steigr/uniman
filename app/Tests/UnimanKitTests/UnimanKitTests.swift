@@ -43,11 +43,16 @@ final class TrafficTests: XCTestCase {
     }
 
     func testSpeedsUseReadableUnits() {
-        XCTAssertEqual(readableSpeed(0), "0 kb/s")
-        XCTAssertEqual(readableSpeed(850_000), "850 kb/s")
-        XCTAssertEqual(readableSpeed(12_300_000), "12,3 Mb/s")
-        XCTAssertEqual(readableSpeed(340_000_000), "340 Mb/s")
-        XCTAssertEqual(readableSpeed(1_200_000_000), "1,2 Gb/s")
+        let polish = Locale(identifier: "pl_PL")
+        XCTAssertEqual(readableSpeed(0, locale: polish), "0 kb/s")
+        XCTAssertEqual(readableSpeed(850_000, locale: polish), "850 kb/s")
+        XCTAssertEqual(readableSpeed(12_300_000, locale: polish), "12,3 Mb/s")
+        XCTAssertEqual(readableSpeed(340_000_000, locale: polish), "340 Mb/s")
+        XCTAssertEqual(readableSpeed(1_200_000_000, locale: polish), "1,2 Gb/s")
+    }
+
+    func testSpeedsFollowTheLocale() {
+        XCTAssertEqual(readableSpeed(12_300_000, locale: Locale(identifier: "en_US")), "12.3 Mb/s")
     }
 }
 
@@ -102,5 +107,26 @@ final class DaemonTests: XCTestCase {
         XCTAssertEqual(traffic.speeds.count, 360)
         XCTAssertEqual(traffic.today, Amount(received: 0, sent: 0))
         XCTAssertNoThrow(try daemon.disconnect())
+    }
+}
+
+final class LocalizationTests: XCTestCase {
+    private func strings(_ language: String) throws -> [String: String] {
+        let url = try XCTUnwrap(resources.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language))
+        return try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: String])
+    }
+
+    func testEveryLanguageTranslatesEveryString() throws {
+        let english = try strings("en")
+        XCTAssertFalse(english.isEmpty)
+        for language in ["de", "pl"] {
+            XCTAssertEqual(Set(try strings(language).keys), Set(english.keys), language)
+        }
+    }
+
+    func testLoadsTranslations() throws {
+        let german = try XCTUnwrap(resources.path(forResource: "de", ofType: "lproj").flatMap(Bundle.init(path:)))
+        XCTAssertEqual(german.localizedString(forKey: "Connect", value: nil, table: nil), "Verbinden")
+        XCTAssertEqual(String(format: german.localizedString(forKey: "%lld min ago", value: nil, table: nil), 5), "vor 5 min")
     }
 }
