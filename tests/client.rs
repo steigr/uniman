@@ -488,12 +488,33 @@ fn routes_ipv6_through_an_assigned_ipv6_address() {
 }
 
 #[test]
-fn keeps_ipv6_outside_a_full_tunnel_without_an_ipv6_address() {
+fn refuses_ipv6_in_a_full_tunnel_without_an_ipv6_address() {
     let scenario = start_with(Routing::Full, json!({"tunnel_addr": null}));
     scenario.wait_connected();
     let plan = scenario.plans.lock().unwrap()[0].clone();
     assert_eq!(plan.tunnel_ipv6(), None);
-    assert!(!plan.networks.iter().any(|network| network.contains("2606:4700::1".parse().unwrap())));
+    assert!(plan.networks.iter().any(|network| network.contains("2606:4700::1".parse().unwrap())));
+
+    let header = (libc::AF_INET6 as u32).to_be_bytes();
+    let mut sent = header[..FRAME_HEADER].to_vec();
+    sent.extend([0x60, 0, 0, 0, 0, 12, 17, 64]);
+    sent.extend("2001:db8::2".parse::<std::net::Ipv6Addr>().unwrap().octets());
+    sent.extend("2606:4700::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+    sent.extend([0xc0, 0x01, 0, 53, 0, 12, 0, 0, 0xcd, 0xcd, 0xcd, 0xcd]);
+    scenario.applications.send(&sent).unwrap();
+    let mut received = [0; 2048];
+    let refusal = loop {
+        let length = scenario.applications.recv(&mut received).expect("the IPv6 packet is refused");
+        let frame = &received[..length];
+        if frame.len() > FRAME_HEADER + 40 && frame[FRAME_HEADER] >> 4 == 6 {
+            break frame.to_vec();
+        }
+    };
+    assert_eq!(refusal[..FRAME_HEADER], header[..FRAME_HEADER]);
+    assert_eq!(refusal[FRAME_HEADER + 6], 58);
+    assert_eq!(refusal[FRAME_HEADER + 40..FRAME_HEADER + 42], [1, 1]);
+    assert_eq!(refusal[FRAME_HEADER + 48..], sent[FRAME_HEADER..]);
+    assert!(scenario.round_trips([8, 8, 8, 8], 0xab), "IPv4 still goes through the tunnel");
     scenario.finish();
 }
 
