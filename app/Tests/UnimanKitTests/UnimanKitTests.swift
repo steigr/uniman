@@ -215,3 +215,61 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(resourceBundle(in: nil).bundleURL, Bundle.module.bundleURL)
     }
 }
+
+final class TrustedHelperTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("uniman-helper-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    private func helper(_ content: String, mode: Int = 0o755) throws -> URL {
+        let file = directory.appendingPathComponent("uniman")
+        try Data(content.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        return file
+    }
+
+    func testHelperThatAUserCanChangeIsRejected() throws {
+        let file = try helper("uniman")
+        XCTAssertThrowsError(try TrustedHelper.check(file))
+        XCTAssertThrowsError(try TrustedHelper.check(try helper("uniman", mode: 0o775), owner: getuid()))
+        XCTAssertThrowsError(try TrustedHelper.check(try helper("uniman", mode: 0o757), owner: getuid()))
+    }
+
+    func testLinkedHelperIsRejected() throws {
+        let file = try helper("uniman")
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        XCTAssertThrowsError(try TrustedHelper.check(link, owner: getuid()))
+    }
+
+    func testTrustedHelperIsHashedInFull() throws {
+        let checked = try TrustedHelper.check(try helper("uniman"), owner: getuid())
+        XCTAssertEqual(checked.sha256, "8f48a67faaabb18d7ebcec54bec85c3b3720a323ca2caf2c73dae5b346788f11")
+    }
+
+    func testElevatedScriptRunsOnlyTheCheckedHelper() throws {
+        let output = directory.appendingPathComponent("output")
+        let checked = try TrustedHelper.check(try helper("#!/bin/sh\necho \"$1\" > \"$OUTPUT\"\n"), owner: getuid())
+        let run = { (digest: String) -> Int32 in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", TrustedHelper.elevatedScript, "uniman", checked.path, digest, "install"]
+            process.environment = ["OUTPUT": output.path]
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        XCTAssertNotEqual(try run(String(repeating: "0", count: 64)), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try run(checked.sha256), 0)
+        XCTAssertEqual(try String(contentsOf: output, encoding: .utf8), "install\n")
+    }
+}

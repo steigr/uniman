@@ -3,7 +3,7 @@
 mod model;
 mod text;
 
-use model::{Preferences, Service, last_line};
+use model::{Preferences, Service, last_line, only_owner_can_change};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -61,7 +61,11 @@ fn disconnect() -> Result<(), String> {
 
 #[tauri::command(async)]
 fn install_service() -> Result<(), String> {
-    let installed = launch(Command::new("pkexec").arg(command_line_tool()?).arg("install"));
+    let program = command_line_tool()?;
+    if !only_owner_can_change(&program, 0) {
+        return Err(text("untrusted_helper").into());
+    }
+    let installed = launch(Command::new("/usr/bin/pkexec").arg(program).arg("install"));
     // The app may have been replaced while it ran, so the service now has the build on disk.
     *BUILD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     installed?;
