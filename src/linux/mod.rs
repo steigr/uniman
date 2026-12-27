@@ -4,13 +4,13 @@ use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
 use crate::system::{
-    ip_commands, ip_route_commands, linux_default_interface_v4, linux_default_interface_v6, resolv_conf_servers,
-    off_link, resolvectl_servers, route_changes,
+    ip_commands, ip_route_commands, linux_default_interface_v4, linux_default_interface_v6, linux_default_route_links,
+    resolv_conf_servers, off_link, resolvectl_servers, route_changes,
 };
 use crate::candidates::interface_networks;
 use crate::unix::{
     NetworkWatch, check, clock, execute, execute_each, interface_index, interface_mtu, interface_request,
-    open_descriptor, set_interface_mtu,
+    open_descriptor, replace_file, set_interface_mtu,
 };
 use crate::uplink::Uplink;
 use socket2::Socket;
@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -30,11 +30,13 @@ pub const FRAME_HEADER: usize = 0;
 const NAME_PATTERN: &str = "uniman%d";
 const STRICT: &str = "1";
 const LOOSE: &str = "2";
+const DNS_STATE: &str = "/run/uniman-dns-links";
 
 struct Attached {
     device: OwnedFd,
     name: String,
     plan: Plan,
+    exclusive_dns: Option<ExclusiveDns>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,11 @@ impl Host for SystemHost {
             ipv4: ipv4.as_deref().and_then(interface_index),
             ipv6: ipv6.as_deref().and_then(interface_index),
         };
+        if let Some(attached) = &mut self.attached
+            && let Some(dns) = &mut attached.exclusive_dns
+        {
+            dns.take_from_others(&attached.name);
+        }
         if self.attached.is_some() {
             self.accept_replies_from(ipv4.as_deref());
         }
@@ -79,14 +86,21 @@ impl Host for SystemHost {
                 Ok(()) => {}
             }
         }
-        if !plan.dns.is_empty()
-            && let Err(error) = publish_dns(&name, &plan.dns, &plan.dns_domains)
-        {
-            log!("cannot set DNS, systemd-resolved is required: {error}");
+        let mut exclusive_dns = None;
+        if !plan.dns.is_empty() {
+            match publish_dns(&name, &plan.dns, &plan.dns_domains) {
+                Err(error) => log!("cannot set DNS, systemd-resolved is required: {error}"),
+                Ok(()) if plan.dns_domains.is_empty() => {
+                    let mut dns = ExclusiveDns::default();
+                    dns.take_from_others(&name);
+                    exclusive_dns = Some(dns);
+                }
+                Ok(()) => {}
+            }
         }
         let descriptor = device.as_raw_fd();
         log!("tunnel interface {name}");
-        self.attached = Some(Attached { device, name, plan: plan.clone() });
+        self.attached = Some(Attached { device, name, plan: plan.clone(), exclusive_dns });
         Ok(descriptor)
     }
 
@@ -161,6 +175,64 @@ impl Drop for LooseReversePath {
     fn drop(&mut self) {
         let _ = fs::write(&self.setting, &self.previous);
     }
+}
+
+/// systemd-resolved still asks every other link that has the default DNS route, so the tunnel takes it from them
+/// while it resolves everything. The links are noted in /run, so a later start gives them back after a crash.
+#[derive(Default)]
+struct ExclusiveDns {
+    taken: Vec<String>,
+}
+
+impl ExclusiveDns {
+    /// Runs again after network changes, because the network manager may hand the default route back.
+    fn take_from_others(&mut self, tunnel: &str) {
+        let Ok(output) = Command::new("resolvectl").arg("default-route").stdin(std::process::Stdio::null()).output()
+        else {
+            return;
+        };
+        for link in linux_default_route_links(&String::from_utf8_lossy(&output.stdout), tunnel) {
+            if !self.taken.contains(&link) {
+                self.taken.push(link.clone());
+                self.note();
+            }
+            match execute_each("resolvectl", &["default-route", &link, "false"]) {
+                Ok(()) => log!("DNS for {link} only answers its own domains now"),
+                Err(error) => log!("cannot keep DNS of {link} out of the tunnel: {error}"),
+            }
+        }
+    }
+
+    fn note(&self) {
+        let content: String = self.taken.iter().map(|link| format!("{link}\n")).collect();
+        if let Err(error) = replace_file(Path::new(DNS_STATE), content.as_bytes(), 0o600) {
+            log!("cannot note the DNS links in {DNS_STATE}: {error}");
+        }
+    }
+}
+
+impl Drop for ExclusiveDns {
+    fn drop(&mut self) {
+        give_back(&self.taken);
+        let _ = fs::remove_file(DNS_STATE);
+    }
+}
+
+fn give_back(links: &[String]) {
+    for link in links {
+        if let Err(error) = execute_each("resolvectl", &["default-route", link, "true"]) {
+            log!("cannot give the default DNS route back to {link}: {error}");
+        }
+    }
+}
+
+/// Gives back what a process that could not clean up, after a crash or SIGKILL, took from the system.
+pub fn recover() {
+    let Ok(noted) = fs::read_to_string(DNS_STATE) else { return };
+    let links: Vec<String> = noted.lines().filter(|link| !link.is_empty()).map(str::to_owned).collect();
+    log!("giving the default DNS route back to {}", links.join(", "));
+    give_back(&links);
+    let _ = fs::remove_file(DNS_STATE);
 }
 
 pub fn admin_group() -> Option<u32> {
