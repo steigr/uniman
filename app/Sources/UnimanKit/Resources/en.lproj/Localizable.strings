@@ -47,3 +47,4 @@
 "Session" = "Session";
 "Today" = "Today";
 "This Month" = "This Month";
+"Uniman.app must belong to an administrator, so no other program can change the service. Install it with: sudo rm -rf /Applications/Uniman.app && sudo cp -R Uniman.app /Applications/" = "Uniman.app must belong to an administrator, so no other program can change the service. Install it with: sudo rm -rf /Applications/Uniman.app && sudo cp -R Uniman.app /Applications/";
