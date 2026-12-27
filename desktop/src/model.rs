@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,6 +55,17 @@ fn items(text: &str) -> impl Iterator<Item = &str> {
     text.split(|character: char| character == ',' || character.is_whitespace()).filter(|item| !item.is_empty())
 }
 
+/// pkexec runs the program as root, so it must be a file that only `owner` can change, in a folder that only `owner` can change.
+pub fn only_owner_can_change(program: &Path, owner: u32) -> bool {
+    let is_protected = |path: &Path, is_file: bool| {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+            let has_kind = if is_file { metadata.is_file() } else { metadata.is_dir() };
+            has_kind && metadata.uid() == owner && metadata.mode() & 0o022 == 0
+        })
+    };
+    is_protected(program, true) && program.parent().is_some_and(|folder| is_protected(folder, false))
+}
+
 pub fn last_line(output: &[u8]) -> Option<String> {
     let output = String::from_utf8_lossy(output);
     output.lines().rfind(|line| !line.trim().is_empty()).map(str::to_owned)
@@ -101,6 +114,31 @@ mod tests {
         assert_eq!(Service::from_answer(&running("ab".into()), Some("ab")), Service::Ready);
         assert_eq!(Service::from_answer(&running("cd".into()), Some("ab")), Service::Outdated);
         assert_eq!(Service::from_answer(&running(Value::Null), Some("ab")), Service::Outdated);
+    }
+
+    #[test]
+    fn only_a_program_nobody_else_can_change_may_run_as_root() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = std::env::temp_dir().join(format!("uniman-helper-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = folder.join("uniman");
+        std::fs::write(&program, "uniman").unwrap();
+        let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let me = std::fs::metadata(&program).unwrap().uid();
+        mode(&program, 0o755);
+        assert!(only_owner_can_change(&program, me));
+        assert!(!only_owner_can_change(&program, 0));
+        mode(&program, 0o775);
+        assert!(!only_owner_can_change(&program, me));
+        mode(&program, 0o755);
+        mode(&folder, 0o777);
+        assert!(!only_owner_can_change(&program, me));
+        mode(&folder, 0o755);
+        let link = folder.join("link");
+        symlink(&program, &link).unwrap();
+        assert!(!only_owner_can_change(&link, me));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

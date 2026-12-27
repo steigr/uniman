@@ -2,6 +2,7 @@ use crate::client::{Host, Plan, Status, enter};
 use crate::echo::{Echo, Endpoint, SAFE_MTU, Verdict};
 use crate::negotiation::{Link, Responder};
 use crate::platform::FRAME_HEADER;
+use crate::refusal::refuse_ipv6;
 use crate::sockets::Sockets;
 use crate::stun::is_stun;
 use crate::system::Routing;
@@ -51,6 +52,7 @@ struct Dataplane<'a> {
     last_authentic: u64,
     routing: &'a Routing,
     services: &'a [IpAddr],
+    carries_ipv6: bool,
     started: Instant,
     output: Box<[u8]>,
 }
@@ -85,6 +87,7 @@ pub fn carry(
         last_authentic: 0,
         routing,
         services: &plan.dns,
+        carries_ipv6: plan.tunnel_ipv6().is_some(),
         started: Instant::now(),
         output: vec![0; BUFFER].into(),
     };
@@ -219,7 +222,12 @@ impl Dataplane<'_> {
             if length <= FRAME_HEADER as isize {
                 return;
             }
-            self.send_through_tunnel(&input[FRAME_HEADER..length as usize]);
+            let packet = &input[FRAME_HEADER..length as usize];
+            if !self.carries_ipv6 && packet[0] >> 4 == 6 {
+                refuse(device, packet);
+                continue;
+            }
+            self.send_through_tunnel(packet);
         }
     }
 
@@ -313,6 +321,15 @@ impl Dataplane<'_> {
             status.last_error = None;
         }
     }
+}
+
+/// Without an IPv6 address the console would get the packet with this computer's own IPv6 address, so it stays here.
+#[cold]
+fn refuse(device: RawFd, packet: &[u8]) {
+    let Some(reply) = refuse_ipv6(packet) else { return };
+    let header = &(libc::AF_INET6 as u32).to_be_bytes()[..FRAME_HEADER];
+    let frame = [header, &reply].concat();
+    unsafe { libc::write(device, frame.as_ptr().cast(), frame.len()) };
 }
 
 fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> Option<(usize, SocketAddr)> {

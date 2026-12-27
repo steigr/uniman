@@ -88,11 +88,12 @@ pub enum Routing {
 }
 
 impl Routing {
+    /// A full tunnel takes IPv6 even when it cannot carry it, so IPv6 never leaves past the tunnel.
     pub fn networks(&self, services: &[IpAddr], has_ipv6: bool) -> Vec<Cidr> {
         match self {
             Self::Full => EVERYTHING_IPV4
                 .iter()
-                .chain(EVERYTHING_IPV6.iter().filter(|_| has_ipv6))
+                .chain(EVERYTHING_IPV6.iter())
                 .map(|network| network.parse().expect("constant networks are valid"))
                 .collect(),
             Self::Split(networks) => {
@@ -216,6 +217,18 @@ pub fn linux_default_interface_v6(table: &str) -> Option<String> {
         (is_usable && is_default).then_some((u32::from_str_radix(metric, 16).ok()?, interface))
     });
     lowest_metric(routes)
+}
+
+/// Reads `resolvectl default-route`: the links besides the tunnel that systemd-resolved sends every other name to.
+pub fn linux_default_route_links(output: &str, tunnel: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.trim().strip_prefix("Link ")?.split_once(" (")?;
+            let (name, value) = rest.rsplit_once("): ")?;
+            (value.trim() == "yes" && name != tunnel).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 fn lowest_metric<'a>(routes: impl Iterator<Item = (u32, &'a str)>) -> Option<String> {
