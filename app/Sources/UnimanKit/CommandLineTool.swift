@@ -13,13 +13,15 @@ struct CommandLineTool: Sendable {
     }
 
     func runAsAdministrator(_ command: String) async throws {
+        let helper = try TrustedHelper.check(executable)
         let script = [
             "on run arguments",
-            "do shell script quoted form of (item 1 of arguments) & \" \" & quoted form of (item 2 of arguments)"
-                + " with administrator privileges",
+            "do shell script \"/bin/sh -c \" & quoted form of (item 1 of arguments) & \" uniman \""
+                + " & quoted form of (item 2 of arguments) & \" \" & quoted form of (item 3 of arguments)"
+                + " & \" \" & quoted form of (item 4 of arguments) with administrator privileges",
             "end run",
         ]
-        let arguments = script.flatMap { ["-e", $0] } + [executable.path, command]
+        let arguments = script.flatMap { ["-e", $0] } + [TrustedHelper.elevatedScript, helper.path, helper.sha256, command]
         try await Self.launch(URL(fileURLWithPath: "/usr/bin/osascript"), arguments)
     }
 

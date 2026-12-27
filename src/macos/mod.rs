@@ -121,6 +121,9 @@ impl Host for SystemHost {
     }
 }
 
+/// Everything uniman changes on macOS belongs to its process and vanishes with it.
+pub fn recover() {}
+
 pub fn admin_group() -> Option<u32> {
     Some(ADMIN_GROUP)
 }
@@ -210,6 +213,27 @@ mod tests {
         let mut host = SystemHost::default();
         host.network_changed();
         assert!(!host.network_changed());
+    }
+
+    #[test]
+    #[ignore = "needs root"]
+    fn full_tunnel_without_ipv6_still_takes_ipv6() {
+        let mut host = SystemHost::default();
+        let plan = Plan {
+            ipv4: Some("198.51.100.2".parse().unwrap()),
+            ipv6: None,
+            echo_address: None,
+            networks: crate::system::Routing::Full.networks(&[], false, &[]),
+            dns: vec![],
+            dns_domains: vec![],
+        };
+        host.attach(&plan).unwrap();
+        let name = host.attached.as_ref().unwrap().name.clone();
+        let output = Command::new("/usr/sbin/netstat").args(["-rn", "-f", "inet6"]).output().unwrap();
+        let routes = String::from_utf8(output.stdout).unwrap();
+        for network in ["2000::/3", "8000::/1"] {
+            assert!(routes.lines().any(|line| line.starts_with(network) && line.split_whitespace().any(|column| column == name)), "{network}\n{routes}");
+        }
     }
 
     #[test]
