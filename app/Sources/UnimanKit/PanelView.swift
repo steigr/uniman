@@ -221,6 +221,7 @@ public struct PanelView: View {
         case .handshaking: localized("Setting up the tunnel…")
         case .recovering: localized("Recovering the connection…")
         case .waiting: localized("Retrying shortly…")
+        case .offline: localized("Waiting for the network…")
         case .failed: localized("Couldn’t connect")
         case .stopped: localized("Disconnected")
         case .none: localized("The service isn’t running")

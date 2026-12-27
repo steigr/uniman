@@ -28,6 +28,7 @@
 "Setting up the tunnel…" = "Baue Tunnel auf…";
 "Recovering the connection…" = "Stelle Verbindung wieder her…";
 "Retrying shortly…" = "Neuer Versuch in Kürze…";
+"Waiting for the network…" = "Warte auf das Netzwerk…";
 "Couldn’t connect" = "Verbindung fehlgeschlagen";
 "Disconnected" = "Getrennt";
 "The service isn’t running" = "Dienst läuft nicht";

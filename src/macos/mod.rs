@@ -3,8 +3,9 @@ pub mod service;
 use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
+use crate::keepalive::Gateway;
 use crate::system::{
-    interface_commands, is_required_interface_command, physical_default_interface, route_changes, route_commands,
+    interface_commands, is_required_interface_command, physical_default_route, route_changes, route_commands,
     off_link, route_delete_commands, scutil_servers,
 };
 use crate::candidates::interface_networks;
@@ -43,18 +44,24 @@ pub struct SystemHost {
     attached: Option<Attached>,
     network: NetworkWatch,
     uplink_name: Option<String>,
+    gateway: Option<Gateway>,
 }
 
 impl Host for SystemHost {
     fn uplink(&mut self) -> Uplink {
-        let ipv4 = default_interface("inet");
-        let ipv6 = default_interface("inet6");
+        let ipv4 = default_route("inet");
+        let ipv6 = default_route("inet6");
         let uplink = Uplink {
-            ipv4: ipv4.as_deref().and_then(interface_index),
-            ipv6: ipv6.as_deref().and_then(interface_index),
+            ipv4: ipv4.as_ref().and_then(|(name, _)| interface_index(name)),
+            ipv6: ipv6.as_ref().and_then(|(name, _)| interface_index(name)),
         };
-        self.uplink_name = ipv4.or(ipv6);
+        self.gateway = Some(gateway(ipv4.as_ref().or(ipv6.as_ref())));
+        self.uplink_name = ipv4.or(ipv6).map(|(name, _)| name);
         uplink
+    }
+
+    fn gateway(&mut self) -> Gateway {
+        self.gateway.unwrap_or(Gateway::Unknown)
     }
 
     fn link_mtu(&mut self) -> usize {
@@ -148,9 +155,17 @@ pub fn time_asleep() -> Duration {
     clock(libc::CLOCK_MONOTONIC_RAW).saturating_sub(clock(libc::CLOCK_UPTIME_RAW))
 }
 
-fn default_interface(family: &str) -> Option<String> {
+fn default_route(family: &str) -> Option<(String, Option<IpAddr>)> {
     let output = Command::new("/usr/sbin/netstat").args(["-rn", "-f", family]).output().ok()?;
-    physical_default_interface(&String::from_utf8_lossy(&output.stdout))
+    physical_default_route(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn gateway(route: Option<&(String, Option<IpAddr>)>) -> Gateway {
+    match route {
+        None => Gateway::Missing,
+        Some((_, None)) => Gateway::Unknown,
+        Some((_, Some(address))) => Gateway::At(*address),
+    }
 }
 
 fn open_utun() -> io::Result<(OwnedFd, String)> {
@@ -213,6 +228,30 @@ mod tests {
         let mut host = SystemHost::default();
         host.network_changed();
         assert!(!host.network_changed());
+    }
+
+    #[test]
+    #[ignore = "needs a network whose gateway answers pings"]
+    fn pings_the_real_gateway() {
+        use crate::keepalive::{GatewayWatch, Verdict};
+        let mut host = SystemHost::default();
+        let uplink = host.uplink();
+        let gateway = match std::env::var("UNIMAN_PING_TARGET") {
+            Ok(target) => Gateway::At(target.parse().unwrap()),
+            Err(_) => host.gateway(),
+        };
+        assert!(matches!(gateway, Gateway::At(_)), "{gateway:?}");
+        let mut watch = GatewayWatch::default();
+        watch.follow(gateway, uplink);
+        watch.hurry(true);
+        for _ in 0..30 {
+            watch.tick();
+            if watch.verdict() == Verdict::Reachable {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{gateway:?} did not answer: {:?}", watch.verdict());
     }
 
     #[test]
