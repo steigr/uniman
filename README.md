@@ -33,9 +33,9 @@ UniFi Teleport gets you home without opening a single port. **uniman** does the 
 
 - **A sans-IO core.** One event loop moves packets between the tunnel and UDP. No async runtime and no locks on the packet path.
 - **Survives real life.** Sleep, wake, and Wi-Fi to hotspot: it tries to recover the path within 4 seconds, then renegotiates while the tunnel interface stays up.
-- **Leaves nothing behind.** Routes and DNS settings belong to the process. Even after `kill -9` the system cleans them up.
+- **Leaves nothing behind.** Routes and DNS settings belong to the process. Even after `kill -9` the system cleans them up. On Linux a full tunnel also stops the other network links from answering DNS, so no name lookup leaks past it; if the process is killed, the service gives that back when it starts again.
 - **Shows where your data went.** A speed graph of the last hour, and totals for the session, the day and the month (macOS for now). The daily totals stay on your Mac.
-- **Dual stack.** Finds a path to the console over IPv4 and IPv6, and carries IPv6 through the tunnel when the console assigns an IPv6 address.
+- **Dual stack.** Finds a path to the console over IPv4 and IPv6, and carries IPv6 through the tunnel when the console assigns an IPv6 address. Without one, a full tunnel refuses IPv6 instead of letting it bypass the tunnel, and programs fall back to IPv4.
 - **Split tunnel, properly.** Send only the private IPv4 or IPv6 ranges, networks you pick, or both through the tunnel, with DNS for the domains you choose. The network you are on stays local, because its own route is more specific, and so do its DNS servers, even when they sit inside a range you route.
 
 ## Get started
@@ -57,9 +57,12 @@ The app walks you through the rest: install the service, paste an invite from Un
 git clone https://github.com/Thioby/uniman.git
 cd uniman
 ./app/build.sh
-cp -R target/Uniman.app /Applications/
+sudo rm -rf /Applications/Uniman.app
+sudo cp -R target/Uniman.app /Applications/
 open /Applications/Uniman.app
 ```
+
+The app belongs to root, so no other program can swap the helper that becomes the background service. The app refuses to install the service otherwise.
 
 **Linux** with systemd, Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux):
 
