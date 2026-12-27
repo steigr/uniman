@@ -16,6 +16,7 @@ pub struct ConsoleState {
     pub should_roam: AtomicBool,
     pub answered_nominations: AtomicUsize,
     pub connections: AtomicUsize,
+    pub pings: AtomicUsize,
     pub echo_client: Mutex<Option<[u8; 4]>>,
     pub announced: Mutex<Vec<Value>>,
 }
@@ -184,10 +185,26 @@ fn serve(mut socket: UdpSocket, client: SocketAddr, secret: String, mut tunnel: 
     }
 }
 
+pub fn internet_checksum(bytes: &[u8]) -> u16 {
+    let mut sum: u32 =
+        bytes.chunks(2).map(|pair| u32::from(pair[0]) << 8 | u32::from(pair.get(1).copied().unwrap_or(0))).sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
 fn reflect(packet: &[u8], secret: &str, state: &ConsoleState) -> Vec<u8> {
     let mut reply = packet.to_vec();
     reply[12..16].copy_from_slice(&packet[16..20]);
     reply[16..20].copy_from_slice(&packet[12..16]);
+    if packet[9] == 1 && packet[20] == 8 {
+        state.pings.fetch_add(1, Ordering::SeqCst);
+        reply[20] = 0;
+        reply[22..24].copy_from_slice(&[0, 0]);
+        let checksum = internet_checksum(&reply[20..]);
+        reply[22..24].copy_from_slice(&checksum.to_be_bytes());
+    }
     if packet[9] == 17 && packet[22..24] == 51821u16.to_be_bytes() {
         *state.echo_client.lock().unwrap() = packet[12..16].try_into().ok();
         let request: Value = serde_json::from_slice(&packet[28..]).unwrap();
