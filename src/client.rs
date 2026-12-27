@@ -1,6 +1,7 @@
 use crate::log::log;
 use crate::broker::{Broker, ConnectResponse, pause};
 use crate::dataplane::{Exit, carry};
+use crate::keepalive::{Gateway, GatewayWatch, Verdict};
 use crate::negotiation::negotiate;
 use crate::relays::RelayCache;
 use crate::session::Session;
@@ -53,6 +54,10 @@ pub trait Host {
     fn dns_servers(&mut self) -> Vec<IpAddr>;
     /// Changes only the routes of the attached tunnel to `plan`'s, adding before removing, and keeps the interface.
     fn update_routes(&mut self, plan: &Plan) -> io::Result<()>;
+    /// The default gateway of the uplink last returned by `uplink`.
+    fn gateway(&mut self) -> Gateway {
+        Gateway::Unknown
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -78,6 +83,8 @@ impl Status {
 const NO_IPV6: &str = "the console assigned no IPv6 address, so the selected IPv6 networks cannot be reached";
 const FIRST_BACKOFF: Duration = Duration::from_secs(2);
 const LONGEST_BACKOFF: Duration = Duration::from_secs(30);
+const GATEWAY_STEP: Duration = Duration::from_millis(100);
+const STEPS_PER_ROUTE_CHECK: u32 = 20;
 
 pub fn run(
     settings: &Settings,
@@ -87,10 +94,14 @@ pub fn run(
 ) -> Result<(), String> {
     let mut backoff = FIRST_BACKOFF;
     let mut attached: Option<Plan> = None;
+    let mut gateway = GatewayWatch::default();
     while !stop.load(Ordering::Relaxed) {
-        enter(status, "negotiating");
         host.network_changed();
-        let uplink = host.uplink();
+        let Some((uplink, was_offline)) = wait_for_gateway(&mut gateway, host, status, stop) else { break };
+        if was_offline {
+            backoff = FIRST_BACKOFF;
+        }
+        enter(status, "negotiating");
         let local_dns = host.dns_servers();
         if let Some(plan) = &mut attached {
             keep_local_dns_outside(plan, &settings.routing, &local_dns, host);
@@ -105,7 +116,7 @@ pub fn run(
                     (0, false) => {}
                     (missing, false) => log!("{missing} IPv6 networks left out: the console assigned no IPv6 address"),
                 }
-                let exit = carry(link, &mut plan, &settings.routing, host, status, stop);
+                let exit = carry(link, &mut plan, &settings.routing, host, &mut gateway, status, stop);
                 attached = Some(plan);
                 match exit {
                     Exit::Stopped => break,
@@ -125,17 +136,61 @@ pub fn run(
             forget_resolved();
         }
         enter(status, "waiting");
-        wait_for_network(backoff, host, stop);
+        wait_for_network(backoff, host, &mut gateway, stop);
         backoff = (backoff * 2).min(LONGEST_BACKOFF);
     }
     enter(status, "stopped");
     Ok(())
 }
 
-fn wait_for_network(limit: Duration, host: &mut dyn Host, stop: &AtomicBool) {
+/// Connects again only once the default gateway answers, so a computer without a network does not keep asking the
+/// broker. A gateway that never answered a ping may simply ignore pings, so it does not hold the connection back.
+fn wait_for_gateway(
+    gateway: &mut GatewayWatch,
+    host: &mut dyn Host,
+    status: &Mutex<Status>,
+    stop: &AtomicBool,
+) -> Option<(Uplink, bool)> {
+    let mut uplink = host.uplink();
+    gateway.follow(host.gateway(), uplink);
+    gateway.hurry(true);
+    let mut was_offline = false;
+    let mut steps = 0;
+    let is_reachable = loop {
+        gateway.tick();
+        match gateway.verdict() {
+            Verdict::Reachable | Verdict::Unknown => break true,
+            Verdict::Unreachable if !was_offline => {
+                was_offline = true;
+                match gateway.address() {
+                    Some(address) => log!("the gateway {address} does not answer, reconnecting once it does"),
+                    None => log!("no default route, reconnecting once there is one"),
+                }
+                enter(status, "offline");
+            }
+            Verdict::Unreachable | Verdict::Pending => {}
+        }
+        if !pause(GATEWAY_STEP, stop) {
+            break false;
+        }
+        steps += 1;
+        if host.network_changed() || steps % STEPS_PER_ROUTE_CHECK == 0 {
+            uplink = host.uplink();
+            gateway.follow(host.gateway(), uplink);
+        }
+    };
+    gateway.hurry(false);
+    if is_reachable && was_offline {
+        log!("the gateway answers again");
+    }
+    is_reachable.then_some((uplink, was_offline))
+}
+
+fn wait_for_network(limit: Duration, host: &mut dyn Host, gateway: &mut GatewayWatch, stop: &AtomicBool) {
     let step = Duration::from_millis(500);
     for _ in 0..limit.as_millis() / step.as_millis() {
-        if !pause(step, stop) || host.network_changed() {
+        gateway.tick();
+        if !pause(step, stop) || host.network_changed() || gateway.verdict() == Verdict::Unreachable {
             return;
         }
     }
