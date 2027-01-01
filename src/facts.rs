@@ -87,7 +87,7 @@ fn is_interface_address(ip: IpAddr) -> bool {
 }
 
 /// Inside 2000::/3, the only range that is handed out for use on the internet.
-fn is_global_unicast(ip: Ipv6Addr) -> bool {
+pub fn is_global_unicast(ip: Ipv6Addr) -> bool {
     ip.segments()[0] & 0xe000 == 0x2000
 }
 
