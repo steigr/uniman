@@ -4,6 +4,7 @@ use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
 use crate::keepalive::Gateway;
+use crate::consoledns::{ConsoleDns, DnsSighting};
 use crate::onlink::{ConsoleWatch, Sighting};
 use crate::system::{
     interface_commands, is_required_interface_command, physical_default_route, route_changes, route_commands,
@@ -25,7 +26,7 @@ use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use system_configuration::dynamic_store::{SCDynamicStore, SCDynamicStoreBuilder};
 
 pub const FRAME_HEADER: usize = 4;
@@ -40,6 +41,9 @@ struct Attached {
     _dns: Option<SCDynamicStore>,
 }
 
+/// How long the uplink's DNS servers are trusted before they are read again.
+const UPLINK_DNS_AGE: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct SystemHost {
     attached: Option<Attached>,
@@ -48,6 +52,17 @@ pub struct SystemHost {
     gateway: Option<Gateway>,
     uplink: Uplink,
     console: ConsoleWatch,
+    console_dns: ConsoleDns,
+    uplink_dns: (Vec<IpAddr>, Option<Instant>),
+}
+
+impl SystemHost {
+    /// The DNS servers of the uplink, on its own subnet or not.
+    fn uplink_dns_servers(&self) -> Vec<IpAddr> {
+        let Some(interface) = &self.uplink_name else { return vec![] };
+        let output = Command::new("/usr/sbin/scutil").arg("--dns").stdin(Stdio::null()).output();
+        output.map_or_else(|_| vec![], |output| scutil_servers(&String::from_utf8_lossy(&output.stdout), interface))
+    }
 }
 
 impl Host for SystemHost {
@@ -72,6 +87,15 @@ impl Host for SystemHost {
         self.console.follow(addresses, self.uplink);
         self.console.tick();
         self.console.sightings(self.gateway.unwrap_or_default())
+    }
+
+    fn ask_dns(&mut self, servers: &[IpAddr]) -> Vec<DnsSighting> {
+        let is_stale = self.uplink_dns.1.is_none_or(|read| read.elapsed() > UPLINK_DNS_AGE);
+        if self.console_dns.follow(servers, self.uplink) || is_stale {
+            self.uplink_dns = (self.uplink_dns_servers(), Some(Instant::now()));
+        }
+        self.console_dns.tick();
+        self.console_dns.sightings(&self.uplink_dns.0)
     }
 
     fn link_mtu(&mut self) -> usize {
@@ -113,10 +137,7 @@ impl Host for SystemHost {
 
     fn dns_servers(&mut self) -> Vec<IpAddr> {
         let Some(interface) = &self.uplink_name else { return vec![] };
-        let output = Command::new("/usr/sbin/scutil").arg("--dns").stdin(Stdio::null()).output();
-        let servers =
-            output.map_or_else(|_| vec![], |output| scutil_servers(&String::from_utf8_lossy(&output.stdout), interface));
-        off_link(servers, &interface_networks(interface))
+        off_link(self.uplink_dns_servers(), &interface_networks(interface))
     }
 
     fn update_routes(&mut self, plan: &Plan) -> io::Result<()> {
