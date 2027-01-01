@@ -4,6 +4,7 @@ use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
 use crate::keepalive::Gateway;
+use crate::onlink::{ConsoleWatch, Sighting};
 use crate::system::{
     ip_commands, ip_route_commands, linux_default_route_links,
     linux_default_route_v4, linux_default_route_v6, resolv_conf_servers, off_link, resolvectl_servers, route_changes,
@@ -47,6 +48,8 @@ pub struct SystemHost {
     uplink_name: Option<String>,
     reverse_path: Option<LooseReversePath>,
     gateway: Option<Gateway>,
+    uplink: Uplink,
+    console: ConsoleWatch,
 }
 
 impl Host for SystemHost {
@@ -74,6 +77,7 @@ impl Host for SystemHost {
             self.accept_replies_from(ipv4.as_deref());
         }
         self.uplink_name = ipv4.or(ipv6);
+        self.uplink = uplink;
         uplink
     }
 
@@ -150,6 +154,12 @@ impl Host for SystemHost {
 
     fn gateway(&mut self) -> Gateway {
         self.gateway.unwrap_or(Gateway::Unknown)
+    }
+
+    fn reach(&mut self, addresses: &[IpAddr]) -> Vec<Sighting> {
+        self.console.follow(addresses, self.uplink);
+        self.console.tick();
+        self.console.sightings(self.gateway.unwrap_or_default())
     }
 }
 
@@ -263,6 +273,9 @@ pub fn pin(socket: &Socket, _is_ipv4: bool, interface: Option<NonZeroU32>) -> io
     }
     socket.bind_device(Some(text(&name).as_bytes()))
 }
+
+/// The control message that carries the TTL of a received IPv4 datagram: Linux reports it under the option that sets it.
+pub const RECEIVED_TTL: libc::c_int = libc::IP_TTL;
 
 pub fn forbid_fragmentation(is_ipv4: bool) -> (libc::c_int, libc::c_int, libc::c_int) {
     if is_ipv4 {
