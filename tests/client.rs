@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uniman::client::{Host, Plan, Settings, Status, run};
+use uniman::facts::{self, FactStore};
 use uniman::keepalive::Gateway;
 use uniman::platform::FRAME_HEADER;
 use uniman::relays::RelayCache;
@@ -73,6 +74,7 @@ struct Scenario {
     stop: &'static AtomicBool,
     client: std::thread::JoinHandle<Result<(), String>>,
     relays: Arc<RelayCache>,
+    facts: Arc<FactStore>,
 }
 
 fn session() -> Session {
@@ -87,6 +89,7 @@ fn settings(broker_url: &str, routing: Routing) -> Settings {
         routing,
         dns_domains: vec![],
         relays: Arc::default(),
+        facts: Arc::default(),
     }
 }
 
@@ -184,13 +187,13 @@ fn launch(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: 
         gateway: Arc::clone(&gateway),
     };
     let settings = settings(&broker.url, routing);
-    let relays = settings.relays.clone();
+    let (relays, facts) = (settings.relays.clone(), settings.facts.clone());
     if let Some(remembered) = remembered {
         relays.remember(&session(), remembered);
     }
     let shared = status.clone();
     let client = std::thread::spawn(move || run(&settings, &mut host, &shared, stop));
-    Scenario { applications, console, plans, mtu, network_changed, dns, route_updates, gateway, status, stop, client, relays }
+    Scenario { applications, console, plans, mtu, network_changed, dns, route_updates, gateway, status, stop, client, relays, facts }
 }
 
 fn packet(destination: [u8; 4], marker: u8) -> Vec<u8> {
@@ -401,6 +404,26 @@ fn starts_over_when_outdated_relays_get_no_answer() {
 #[test]
 fn starts_over_when_outdated_relays_lead_nowhere() {
     starts_over_with_current_relays(OutdatedReply::WithoutPath);
+}
+
+#[test]
+fn remembers_the_console_network_after_connecting() {
+    let peer = json!({"is_master": true, "candidates": [
+        {"type": "iface", "addr": "192.168.1.1:4500"},
+        {"type": "iface", "addr": "[2001:db8:1:2::1]:4500"},
+        {"type": "iface", "addr": "127.0.0.1:4500"},
+        {"type": "reflex", "addr": "203.0.113.7:4500"},
+        {"type": "turn", "addr": "198.51.100.9:3478"}
+    ]});
+    let scenario = start_with(Routing::Full, json!({"peer_desc": peer}));
+    scenario.wait_connected();
+    let facts = scenario.facts.recall(&session(), facts::now()).unwrap();
+    let ips = |texts: &[&str]| texts.iter().map(|text| text.parse().unwrap()).collect::<Vec<IpAddr>>();
+    assert_eq!(facts.lan_addresses, ips(&["192.168.1.1", "2001:db8:1:2::1"]));
+    assert_eq!(facts.ipv6_prefixes, ["2001:db8:1:2::/64".parse().unwrap()]);
+    assert_eq!(facts.dns, ips(&["192.168.2.1"]));
+    assert_eq!(facts.public_addresses, ips(&["203.0.113.7"]));
+    scenario.finish();
 }
 
 #[test]
