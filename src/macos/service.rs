@@ -8,6 +8,7 @@ const PLIST: &str = "/Library/LaunchDaemons/com.uniman.daemon.plist";
 const PLIST_CONTENT: &str = include_str!("../../deploy/com.uniman.daemon.plist");
 pub const TRAFFIC_FILE: Option<&str> = Some(TRAFFIC);
 const TRAFFIC: &str = "/var/db/uniman-traffic.json";
+pub const FACTS_FILE: &str = "/var/db/uniman-console.json";
 const LAUNCHCTL: &str = "/bin/launchctl";
 
 pub fn install() -> io::Result<()> {
@@ -19,7 +20,7 @@ pub fn install() -> io::Result<()> {
 
 pub fn uninstall() -> io::Result<()> {
     unload();
-    remove_files(&[PLIST, PROGRAM, TRAFFIC])
+    remove_files(&[PLIST, PROGRAM, TRAFFIC, FACTS_FILE])
 }
 
 fn unload() {
