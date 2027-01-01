@@ -4,6 +4,7 @@ use crate::dataplane::{Exit, carry};
 use crate::facts::{self, ConsoleFacts, FactStore};
 use crate::keepalive::{Gateway, GatewayWatch, Verdict};
 use crate::negotiation::negotiate;
+use crate::onlink::{Reach, Sighting};
 use crate::relays::RelayCache;
 use crate::session::Session;
 use crate::system::{Cidr, Routing};
@@ -59,6 +60,11 @@ pub trait Host {
     /// The default gateway of the uplink last returned by `uplink`.
     fn gateway(&mut self) -> Gateway {
         Gateway::Unknown
+    }
+    /// Pings those of `addresses` that lie on a network of the uplink last returned by `uplink` with a TTL of 1,
+    /// past the tunnel, and says what each answered so far. Every call reads what arrived and sends what is due.
+    fn reach(&mut self, addresses: &[IpAddr]) -> Vec<Sighting> {
+        addresses.iter().map(|&address| Sighting { address, reach: Reach::Unknown, is_gateway: false }).collect()
     }
 }
 
