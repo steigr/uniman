@@ -4,6 +4,7 @@ use crate::client::{Host, Plan};
 use crate::echo::SAFE_MTU;
 use crate::log::log;
 use crate::keepalive::Gateway;
+use crate::onlink::{ConsoleWatch, Sighting};
 use crate::system::{
     interface_commands, is_required_interface_command, physical_default_route, route_changes, route_commands,
     off_link, route_delete_commands, scutil_servers,
@@ -45,6 +46,8 @@ pub struct SystemHost {
     network: NetworkWatch,
     uplink_name: Option<String>,
     gateway: Option<Gateway>,
+    uplink: Uplink,
+    console: ConsoleWatch,
 }
 
 impl Host for SystemHost {
@@ -57,11 +60,18 @@ impl Host for SystemHost {
         };
         self.gateway = Some(gateway(ipv4.as_ref().or(ipv6.as_ref())));
         self.uplink_name = ipv4.or(ipv6).map(|(name, _)| name);
+        self.uplink = uplink;
         uplink
     }
 
     fn gateway(&mut self) -> Gateway {
         self.gateway.unwrap_or(Gateway::Unknown)
+    }
+
+    fn reach(&mut self, addresses: &[IpAddr]) -> Vec<Sighting> {
+        self.console.follow(addresses, self.uplink);
+        self.console.tick();
+        self.console.sightings(self.gateway.unwrap_or_default())
     }
 
     fn link_mtu(&mut self) -> usize {
@@ -138,6 +148,9 @@ pub fn admin_group() -> Option<u32> {
 pub fn pin(socket: &Socket, is_ipv4: bool, interface: Option<NonZeroU32>) -> io::Result<()> {
     if is_ipv4 { socket.bind_device_by_index_v4(interface) } else { socket.bind_device_by_index_v6(interface) }
 }
+
+/// The control message that carries the TTL of a received IPv4 datagram: macOS reports it under the option that asks for it.
+pub const RECEIVED_TTL: libc::c_int = libc::IP_RECVTTL;
 
 pub fn forbid_fragmentation(is_ipv4: bool) -> (libc::c_int, libc::c_int, libc::c_int) {
     if is_ipv4 {
