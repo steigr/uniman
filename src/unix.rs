@@ -73,6 +73,14 @@ pub fn execute_each(program: &str, arguments: &[&str]) -> io::Result<()> {
     Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
 }
 
+pub fn interface_name(index: NonZeroU32) -> Option<String> {
+    let mut name = [0 as libc::c_char; libc::IFNAMSIZ];
+    if unsafe { libc::if_indextoname(index.get(), name.as_mut_ptr()) }.is_null() {
+        return None;
+    }
+    Some(unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned())
+}
+
 pub fn interface_index(name: &str) -> Option<NonZeroU32> {
     let name = CString::new(name).ok()?;
     NonZeroU32::new(unsafe { libc::if_nametoindex(name.as_ptr()) })
