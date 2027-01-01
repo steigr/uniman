@@ -1,6 +1,7 @@
 use crate::log::log;
 use crate::broker::{Broker, ConnectResponse, pause};
 use crate::dataplane::{Exit, carry};
+use crate::facts::{self, ConsoleFacts, FactStore};
 use crate::keepalive::{Gateway, GatewayWatch, Verdict};
 use crate::negotiation::negotiate;
 use crate::relays::RelayCache;
@@ -22,6 +23,7 @@ pub struct Settings {
     pub routing: Routing,
     pub dns_domains: Vec<String>,
     pub relays: Arc<RelayCache>,
+    pub facts: Arc<FactStore>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +111,7 @@ pub fn run(
         let broker = Broker::through(uplink, &settings.broker_url, stop);
         match negotiate(&broker, uplink, settings, stop) {
             Ok(link) => {
+                settings.facts.learn(&settings.session, ConsoleFacts::observe(&link.response, facts::now()));
                 let endpoint = link.endpoint;
                 let mut plan = plan(settings, &link.response, &local_dns);
                 match settings.routing.missing_ipv6(plan.tunnel_ipv6().is_some()) {
