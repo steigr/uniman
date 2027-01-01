@@ -166,9 +166,7 @@ impl ConsoleWatch {
     /// Pings those of `addresses` on the networks the uplink is attached to, and starts over when any of them
     /// change: another Wi-Fi may use the same interface and even the same gateway address.
     pub fn follow(&mut self, addresses: &[IpAddr], uplink: Uplink) {
-        let interfaces = [uplink.ipv4, uplink.ipv6].into_iter().flatten().filter_map(interface_name);
-        let networks: Vec<Cidr> = interfaces.flat_map(|name| interface_networks(&name)).collect();
-        self.follow_on(addresses, &networks, uplink);
+        self.follow_on(addresses, &uplink_networks(uplink), uplink);
     }
 
     /// Like `follow`, with the networks the uplink is attached to given instead of read from its interfaces.
@@ -248,8 +246,20 @@ fn open(address: IpAddr, uplink: Uplink) -> io::Result<Socket> {
     let socket = Socket::new(domain, Type::RAW, Some(protocol)).or_else(|_| Socket::new(domain, Type::DGRAM, Some(protocol)))?;
     socket.set_nonblocking(true)?;
     uplink.pin(&socket, address.is_ipv4())?;
+    keep_to_link(&socket, address.is_ipv4())?;
+    Ok(socket)
+}
+
+/// The networks the uplink's interfaces are attached to.
+pub(crate) fn uplink_networks(uplink: Uplink) -> Vec<Cidr> {
+    let interfaces = [uplink.ipv4, uplink.ipv6].into_iter().flatten().filter_map(interface_name);
+    interfaces.flat_map(|name| interface_networks(&name)).collect()
+}
+
+/// Sends with a TTL of 1, so nothing `socket` sends passes a router, and has the TTL of what it receives reported.
+pub(crate) fn keep_to_link(socket: &Socket, is_ipv4: bool) -> io::Result<()> {
     let on: libc::c_int = 1;
-    let (level, option) = if address.is_ipv4() {
+    let (level, option) = if is_ipv4 {
         socket.set_ttl_v4(1)?;
         (libc::IPPROTO_IP, libc::IP_RECVTTL)
     } else {
@@ -261,11 +271,11 @@ fn open(address: IpAddr, uplink: Uplink) -> io::Result<Socket> {
     if result != 0 {
         log!("cannot read the TTL of answers: {}", io::Error::last_os_error());
     }
-    Ok(socket)
+    Ok(())
 }
 
 /// The next datagram waiting on `socket`, who sent it and the TTL or hop limit it arrived with.
-fn receive(socket: &Socket) -> Option<(Vec<u8>, IpAddr, Option<u8>)> {
+pub(crate) fn receive(socket: &Socket) -> Option<(Vec<u8>, IpAddr, Option<u8>)> {
     let mut buffer = [0u8; 1500];
     let mut control = [0u64; 16];
     let mut sender: libc::sockaddr_storage = unsafe { zeroed() };
