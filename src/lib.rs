@@ -6,6 +6,7 @@ pub mod control;
 pub mod daemon;
 mod dataplane;
 pub mod echo;
+pub mod facts;
 pub mod invite;
 pub mod keepalive;
 mod log;
