@@ -46,6 +46,15 @@ impl Cidr {
             .collect()
     }
 
+    pub fn network(&self) -> IpAddr {
+        self.network
+    }
+
+    /// Whether one of the two networks lies inside the other.
+    pub fn overlaps(&self, other: &Cidr) -> bool {
+        self.contains(other.network) || other.contains(self.network)
+    }
+
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, ip) {
             (IpAddr::V4(network), IpAddr::V4(ip)) => u32::from(ip) & mask_v4(self.prefix) == u32::from(network),
