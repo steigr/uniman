@@ -8,6 +8,7 @@ use uniman::cli::{Command, HELP, UpOptions, parse};
 use uniman::client::{Settings, run};
 use uniman::control::{Connection, Request, Switch};
 use uniman::daemon::keep_connecting;
+use uniman::facts::FactStore;
 use uniman::relays::RelayCache;
 use uniman::platform::{SystemHost, recover, service};
 use uniman::system::Routing;
@@ -89,7 +90,7 @@ fn up(options: UpOptions) -> Result<(), String> {
     let _server = control::serve(&socket(), switch.clone()).map_err(|error| error.to_string())?;
     recover();
     record_traffic(&switch);
-    let outcome = connect(connection, &switch, &Arc::default());
+    let outcome = connect(connection, &switch, &Arc::default(), &open_facts());
     switch.save_traffic();
     outcome
 }
@@ -99,8 +100,8 @@ fn daemon() -> Result<(), String> {
     let _server = control::serve(&socket(), switch.clone()).map_err(|error| error.to_string())?;
     recover();
     record_traffic(&switch);
-    let relays = Arc::default();
-    keep_connecting(&switch, &TERMINATED, |connection| connect(connection.clone(), &switch, &relays));
+    let (relays, facts) = (Arc::default(), open_facts());
+    keep_connecting(&switch, &TERMINATED, |connection| connect(connection.clone(), &switch, &relays, &facts));
     switch.save_traffic();
     Ok(())
 }
@@ -113,7 +114,17 @@ fn record_traffic(switch: &Arc<Switch>) {
     std::thread::spawn(move || switch.watch_traffic());
 }
 
-fn connect(connection: Connection, switch: &Switch, relays: &Arc<RelayCache>) -> Result<(), String> {
+/// What consoles told about their networks, kept across restarts once running as root.
+fn open_facts() -> Arc<FactStore> {
+    Arc::new(if is_root() { FactStore::open(service::FACTS_FILE.into()) } else { FactStore::default() })
+}
+
+fn connect(
+    connection: Connection,
+    switch: &Switch,
+    relays: &Arc<RelayCache>,
+    facts: &Arc<FactStore>,
+) -> Result<(), String> {
     let is_full = connection.routes.is_empty();
     let settings = Settings {
         broker_url: PRODUCTION_URL.into(),
@@ -122,6 +133,7 @@ fn connect(connection: Connection, switch: &Switch, relays: &Arc<RelayCache>) ->
         routing: if is_full { Routing::Full } else { Routing::Split(connection.routes) },
         dns_domains: if is_full { vec![] } else { connection.dns_domains },
         relays: relays.clone(),
+        facts: facts.clone(),
     };
     run(&settings, &mut SystemHost::default(), &switch.status, &STOP)
 }
