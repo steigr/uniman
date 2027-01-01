@@ -73,6 +73,11 @@ pub trait Host {
     fn ask_dns(&mut self, servers: &[IpAddr]) -> Vec<DnsSighting> {
         servers.iter().map(|&server| DnsSighting { server, answer: Answer::Unknown, is_uplink_dns: false }).collect()
     }
+    /// The public IPv4 address the default gateway of the uplink last returned by `uplink` reports over NAT-PMP,
+    /// while it keeps answering. Every call reads what arrived and asks what is due.
+    fn external_address(&mut self) -> Option<Ipv4Addr> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -6,6 +6,7 @@ use crate::log::log;
 use crate::keepalive::Gateway;
 use crate::consoledns::{ConsoleDns, DnsSighting};
 use crate::onlink::{ConsoleWatch, Sighting};
+use crate::public::NatPmp;
 use crate::system::{
     interface_commands, is_required_interface_command, physical_default_route, route_changes, route_commands,
     off_link, route_delete_commands, scutil_servers,
@@ -22,7 +23,7 @@ use core_foundation::string::CFString;
 use socket2::Socket;
 use std::io;
 use std::mem::{size_of, zeroed};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Command, Stdio};
@@ -54,6 +55,7 @@ pub struct SystemHost {
     console: ConsoleWatch,
     console_dns: ConsoleDns,
     uplink_dns: (Vec<IpAddr>, Option<Instant>),
+    nat_pmp: NatPmp,
 }
 
 impl SystemHost {
@@ -96,6 +98,12 @@ impl Host for SystemHost {
         }
         self.console_dns.tick();
         self.console_dns.sightings(&self.uplink_dns.0)
+    }
+
+    fn external_address(&mut self) -> Option<Ipv4Addr> {
+        self.nat_pmp.follow(self.gateway.unwrap_or_default(), self.uplink);
+        self.nat_pmp.tick();
+        self.nat_pmp.external()
     }
 
     fn link_mtu(&mut self) -> usize {
