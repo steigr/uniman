@@ -12,6 +12,7 @@ pub mod keepalive;
 mod log;
 mod negotiation;
 pub mod nomination;
+pub mod onlink;
 #[cfg_attr(target_os = "macos", path = "macos/mod.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/mod.rs")]
 pub mod platform;
