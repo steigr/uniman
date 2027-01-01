@@ -1,5 +1,6 @@
 use crate::log::log;
 use crate::broker::{Broker, ConnectResponse, pause};
+use crate::consoledns::{Answer, DnsSighting};
 use crate::dataplane::{Exit, carry};
 use crate::facts::{self, ConsoleFacts, FactStore};
 use crate::keepalive::{Gateway, GatewayWatch, Verdict};
@@ -65,6 +66,12 @@ pub trait Host {
     /// past the tunnel, and says what each answered so far. Every call reads what arrived and sends what is due.
     fn reach(&mut self, addresses: &[IpAddr]) -> Vec<Sighting> {
         addresses.iter().map(|&address| Sighting { address, reach: Reach::Unknown, is_gateway: false }).collect()
+    }
+    /// Asks those of `servers` that lie on a network of the uplink last returned by `uplink` for the name of their
+    /// own address, with a TTL of 1 and past the tunnel, and says what each answered so far. Every call reads what
+    /// arrived and asks what is due.
+    fn ask_dns(&mut self, servers: &[IpAddr]) -> Vec<DnsSighting> {
+        servers.iter().map(|&server| DnsSighting { server, answer: Answer::Unknown, is_uplink_dns: false }).collect()
     }
 }
 
