@@ -8,6 +8,9 @@ use std::path::Path;
 pub struct Session {
     pub token: String,
     pub secret: String,
+    /// Whether the tunnel may be suspended while the computer is inside the console's own network.
+    #[serde(default)]
+    pub adaptive: bool,
 }
 
 pub fn save(path: &Path, session: &Session) -> io::Result<()> {

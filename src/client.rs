@@ -26,6 +26,8 @@ pub struct Settings {
     pub dns_domains: Vec<String>,
     pub relays: Arc<RelayCache>,
     pub facts: Arc<FactStore>,
+    /// Whether the tunnel may be suspended inside the console's network; it can change while connected.
+    pub adaptive: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -19,7 +19,7 @@ fn flag() -> &'static AtomicBool {
 
 fn connection(routes: &[&str]) -> Connection {
     Connection {
-        session: Session { token: "t".into(), secret: "s".into() },
+        session: Session { token: "t".into(), secret: "s".into(), adaptive: false },
         routes: routes.iter().map(|route| route.parse().unwrap()).collect(),
         dns_domains: vec![],
     }
@@ -168,4 +168,89 @@ fn traffic_of_a_finished_session_is_kept_and_saved() {
     restarted.save_traffic();
     assert!(std::fs::read_to_string(&file).unwrap().contains("1401"));
     std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn older_clients_connect_without_adaptive() {
+    let path = socket_path("older");
+    let switch = Arc::new(Switch::daemon(flag()));
+    let _server = serve(&path, switch.clone()).unwrap();
+    let mut stream = UnixStream::connect(&path).unwrap();
+    writeln!(stream, r#"{{"command":"up","session":{{"token":"t","secret":"s"}},"routes":[],"dns_domains":[]}}"#).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply, "{}");
+    let connection = switch.next_connection(flag()).unwrap();
+    assert!(!connection.session.adaptive);
+}
+
+fn adaptive(token: &str, on: bool) -> Request {
+    Request::Adaptive { token: token.into(), on }
+}
+
+#[test]
+fn adaptive_reaches_the_running_connection_without_reconnecting() {
+    let path = socket_path("adaptive");
+    let (stop, terminated) = (flag(), flag());
+    let switch = Arc::new(Switch::daemon(stop));
+    let _server = serve(&path, switch.clone()).unwrap();
+    let connects = Arc::new(Mutex::new(0));
+    let (counted, daemon_switch) = (connects.clone(), switch.clone());
+    let daemon = std::thread::spawn(move || {
+        keep_connecting(&daemon_switch, terminated, |_| {
+            *counted.lock().unwrap() += 1;
+            daemon_switch.status.lock().unwrap().state = "connected";
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        });
+    });
+    let mut adaptive_connection = connection(&[]);
+    adaptive_connection.session.adaptive = true;
+    request(&path, &Request::Up(adaptive_connection)).unwrap();
+    wait_for_state(&path, "connected");
+    assert!(switch.adaptive.load(Ordering::SeqCst));
+
+    request(&path, &adaptive("t", false)).unwrap();
+    assert!(!switch.adaptive.load(Ordering::SeqCst));
+    request(&path, &adaptive("someone else", true)).unwrap();
+    assert!(!switch.adaptive.load(Ordering::SeqCst));
+
+    switch.status.lock().unwrap().state = "suspended";
+    request(&path, &adaptive("t", true)).unwrap();
+    assert!(switch.adaptive.load(Ordering::SeqCst));
+    request(&path, &adaptive("t", false)).unwrap();
+    assert!(!switch.adaptive.load(Ordering::SeqCst));
+    assert!(!stop.load(Ordering::SeqCst));
+    assert_eq!(*connects.lock().unwrap(), 1);
+
+    request(&path, &Request::Down).unwrap();
+    wait_for_state(&path, "stopped");
+    terminated.store(true, Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    daemon.join().unwrap();
+}
+
+#[test]
+fn adaptive_changes_a_connection_that_has_not_started_yet() {
+    let path = socket_path("pending");
+    let switch = Arc::new(Switch::daemon(flag()));
+    let _server = serve(&path, switch.clone()).unwrap();
+    request(&path, &Request::Up(connection(&[]))).unwrap();
+    request(&path, &adaptive("t", true)).unwrap();
+    let connection = switch.next_connection(flag()).unwrap();
+    assert!(connection.session.adaptive);
+    assert!(switch.adaptive.load(Ordering::SeqCst));
+}
+
+#[test]
+fn foreground_connection_follows_adaptive_too() {
+    let path = socket_path("foreground-adaptive");
+    let switch = Arc::new(Switch::foreground(flag()));
+    let _server = serve(&path, switch.clone()).unwrap();
+    switch.adopt(&connection(&[]));
+    assert!(!switch.adaptive.load(Ordering::SeqCst));
+    request(&path, &adaptive("t", true)).unwrap();
+    assert!(switch.adaptive.load(Ordering::SeqCst));
 }
