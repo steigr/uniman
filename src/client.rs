@@ -1,7 +1,8 @@
+use crate::adaptive::Adaptive;
 use crate::log::log;
 use crate::broker::{Broker, ConnectResponse, pause};
 use crate::consoledns::{Answer, DnsSighting};
-use crate::dataplane::{Exit, carry};
+use crate::dataplane::{Exit, Watches, carry};
 use crate::facts::{self, ConsoleFacts, FactStore};
 use crate::keepalive::{Gateway, GatewayWatch, Verdict};
 use crate::negotiation::negotiate;
@@ -54,12 +55,18 @@ pub trait Host {
     fn uplink(&mut self) -> Uplink;
     fn link_mtu(&mut self) -> usize;
     fn attach(&mut self, plan: &Plan) -> io::Result<RawFd>;
+    /// Removes the tunnel interface `attach` set up, with its routes and DNS settings.
+    fn detach(&mut self);
     fn set_mtu(&mut self, mtu: usize);
     fn network_changed(&mut self) -> bool;
     /// The DNS servers of the network the computer is on that lie outside its own subnet.
     fn dns_servers(&mut self) -> Vec<IpAddr>;
     /// Changes only the routes of the attached tunnel to `plan`'s, adding before removing, and keeps the interface.
     fn update_routes(&mut self, plan: &Plan) -> io::Result<()>;
+    /// The networks the interfaces of the uplink last returned by `uplink` are attached to.
+    fn networks(&mut self) -> Vec<Cidr> {
+        vec![]
+    }
     /// The default gateway of the uplink last returned by `uplink`.
     fn gateway(&mut self) -> Gateway {
         Gateway::Unknown
@@ -123,8 +130,18 @@ pub fn run(
     let mut backoff = FIRST_BACKOFF;
     let mut attached: Option<Plan> = None;
     let mut gateway = GatewayWatch::default();
+    let mut adaptive = Adaptive::new(settings);
+    let mut has_resumed = false;
     while !stop.load(Ordering::Relaxed) {
         host.network_changed();
+        if !std::mem::take(&mut has_resumed) && adaptive.is_inside(host, stop) {
+            if attached.take().is_some() {
+                host.detach();
+            }
+            adaptive.stay_suspended(host, status, stop);
+            has_resumed = true;
+            continue;
+        }
         let Some((uplink, was_offline)) = wait_for_gateway(&mut gateway, host, status, stop) else { break };
         if was_offline {
             backoff = FIRST_BACKOFF;
@@ -145,10 +162,18 @@ pub fn run(
                     (0, false) => {}
                     (missing, false) => log!("{missing} IPv6 networks left out: the console assigned no IPv6 address"),
                 }
-                let exit = carry(link, &mut plan, &settings.routing, host, &mut gateway, status, stop);
+                let watches = Watches { gateway: &mut gateway, adaptive: &mut adaptive };
+                let exit = carry(link, &mut plan, &settings.routing, host, watches, status, stop);
                 attached = Some(plan);
                 match exit {
                     Exit::Stopped => break,
+                    Exit::Suspended => {
+                        attached = None;
+                        host.detach();
+                        adaptive.stay_suspended(host, status, stop);
+                        (has_resumed, backoff) = (true, FIRST_BACKOFF);
+                        continue;
+                    }
                     Exit::Failed(reason) => return Err(reason),
                     Exit::Lost => {
                         backoff = FIRST_BACKOFF;

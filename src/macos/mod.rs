@@ -5,9 +5,10 @@ use crate::echo::SAFE_MTU;
 use crate::log::log;
 use crate::keepalive::Gateway;
 use crate::consoledns::{ConsoleDns, DnsSighting};
-use crate::onlink::{ConsoleWatch, Sighting};
+use crate::onlink::{ConsoleWatch, Sighting, uplink_networks};
 use crate::public::NatPmp;
 use crate::system::{
+    Cidr,
     arp_mac,
     interface_commands, is_required_interface_command, physical_default_route, route_changes, route_commands,
     off_link, route_delete_commands, scutil_servers,
@@ -140,6 +141,16 @@ impl Host for SystemHost {
         log!("tunnel interface {name}");
         self.attached = Some(Attached { device, name, plan: plan.clone(), _dns: dns });
         Ok(descriptor)
+    }
+
+    fn detach(&mut self) {
+        if let Some(attached) = self.attached.take() {
+            log!("tunnel interface {} removed", attached.name);
+        }
+    }
+
+    fn networks(&mut self) -> Vec<Cidr> {
+        uplink_networks(self.uplink)
     }
 
     fn set_mtu(&mut self, mtu: usize) {

@@ -1,3 +1,4 @@
+use crate::adaptive::Adaptive;
 use crate::client::{Host, Plan, Status, enter, keep_local_dns_outside};
 use crate::broker::random_bytes;
 use crate::echo::{Echo, Endpoint, SAFE_MTU, Verdict};
@@ -35,9 +36,17 @@ const COOKIE_REPLY: u8 = 3;
 
 pub enum Exit {
     Stopped,
+    /// The computer is inside the console's network, so the tunnel is not needed.
+    Suspended,
     Lost,
     NoHandshake,
     Failed(String),
+}
+
+/// What keeps watching the network across connections.
+pub struct Watches<'a> {
+    pub gateway: &'a mut GatewayWatch,
+    pub adaptive: &'a mut Adaptive,
 }
 
 struct Search {
@@ -65,6 +74,7 @@ struct Dataplane<'a> {
     echo: Option<Echo>,
     inside: Option<Inside>,
     gateway: &'a mut GatewayWatch,
+    adaptive: &'a mut Adaptive,
     applied_mtu: usize,
     reported_bytes: (u64, u64),
     search: Option<Search>,
@@ -82,7 +92,7 @@ pub fn carry(
     plan: &mut Plan,
     routing: &Routing,
     host: &mut dyn Host,
-    gateway: &mut GatewayWatch,
+    watches: Watches,
     status: &Mutex<Status>,
     stop: &AtomicBool,
 ) -> Exit {
@@ -104,7 +114,8 @@ pub fn carry(
         device: None,
         echo: None,
         inside: None,
-        gateway,
+        gateway: watches.gateway,
+        adaptive: watches.adaptive,
         applied_mtu: SAFE_MTU,
         reported_bytes: (0, 0),
         search: Some(Search { deadline: HANDSHAKE_LIMIT_MS, next_handshake: 0 }),
@@ -191,7 +202,8 @@ impl Dataplane<'_> {
     }
 
     fn tick(&mut self, now: u64, host: &mut dyn Host) -> Result<(), Exit> {
-        if host.network_changed() {
+        let has_moved = host.network_changed();
+        if has_moved {
             let uplink = host.uplink();
             self.sockets.pin(uplink);
             self.gateway.follow(host.gateway(), uplink);
@@ -199,6 +211,9 @@ impl Dataplane<'_> {
             if self.device.is_some() {
                 self.begin_search(now, ROAM_LIMIT_MS);
             }
+        }
+        if self.adaptive.should_suspend(host, has_moved) {
+            return Err(Exit::Suspended);
         }
         self.gateway.hurry(self.search.is_some());
         self.gateway.tick();

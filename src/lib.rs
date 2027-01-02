@@ -1,3 +1,4 @@
+pub mod adaptive;
 pub mod broker;
 pub mod candidates;
 pub mod cli;

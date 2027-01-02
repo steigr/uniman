@@ -13,12 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uniman::client::{Host, Plan, Settings, Status, run};
-use uniman::facts::{self, FactStore};
+use uniman::facts::{self, ConsoleFacts, FactStore, Fingerprint};
 use uniman::keepalive::Gateway;
+use uniman::onlink::{Reach, Sighting};
 use uniman::platform::FRAME_HEADER;
 use uniman::relays::RelayCache;
 use uniman::session::Session;
-use uniman::system::Routing;
+use uniman::system::{Cidr, Routing};
 use uniman::uplink::Uplink;
 
 struct FakeHost {
@@ -29,6 +30,19 @@ struct FakeHost {
     dns: Arc<Mutex<Vec<IpAddr>>>,
     route_updates: Arc<AtomicUsize>,
     gateway: Arc<Mutex<Gateway>>,
+    is_home: Arc<AtomicBool>,
+    detached: Arc<AtomicUsize>,
+}
+
+/// The console's network in the adaptive scenarios, and the console on it.
+const HOME: &str = "192.168.2.0/24";
+const CONSOLE: &str = "192.168.2.1";
+const CONSOLE_MAC: [u8; 6] = [0x24, 0x5a, 0x4c, 1, 2, 3];
+
+impl FakeHost {
+    fn is_console(&self, address: IpAddr) -> bool {
+        self.is_home.load(Ordering::SeqCst) && address == CONSOLE.parse::<IpAddr>().unwrap()
+    }
 }
 
 impl Host for FakeHost {
@@ -42,8 +56,22 @@ impl Host for FakeHost {
         self.plans.lock().unwrap().push(plan.clone());
         Ok(self.device.as_raw_fd())
     }
+    fn detach(&mut self) {
+        self.detached.fetch_add(1, Ordering::SeqCst);
+    }
     fn set_mtu(&mut self, mtu: usize) {
         *self.mtu.lock().unwrap() = mtu;
+    }
+    fn networks(&mut self) -> Vec<Cidr> {
+        let network = if self.is_home.load(Ordering::SeqCst) { HOME } else { "10.9.8.0/24" };
+        vec![network.parse().unwrap()]
+    }
+    fn reach(&mut self, addresses: &[IpAddr]) -> Vec<Sighting> {
+        let reach = |address| if self.is_console(address) { Reach::OnLink { ttl: Some(64) } } else { Reach::Unreachable };
+        addresses.iter().map(|&address| Sighting { address, reach: reach(address), is_gateway: false }).collect()
+    }
+    fn neighbour(&mut self, ip: IpAddr) -> Option<[u8; 6]> {
+        self.is_console(ip).then_some(CONSOLE_MAC)
     }
     fn network_changed(&mut self) -> bool {
         self.network_changed.swap(false, Ordering::SeqCst)
@@ -75,6 +103,16 @@ struct Scenario {
     client: std::thread::JoinHandle<Result<(), String>>,
     relays: Arc<RelayCache>,
     facts: Arc<FactStore>,
+    is_home: Arc<AtomicBool>,
+    detached: Arc<AtomicUsize>,
+    adaptive: Arc<AtomicBool>,
+}
+
+/// Where the computer starts in an adaptive scenario, and whether the pairing's switch is on.
+#[derive(Clone, Copy, Default)]
+struct Adaptive {
+    is_home: bool,
+    is_on: bool,
 }
 
 fn session() -> Session {
@@ -124,7 +162,7 @@ fn start_with(routing: Routing, server_overrides: Value) -> Scenario {
 }
 
 fn start_through(relays: Relays, routing: Routing, server_overrides: Value) -> Scenario {
-    launch(Gateway::Unknown, relays, routing, server_overrides, vec![])
+    launch(Gateway::Unknown, relays, routing, server_overrides, vec![], Adaptive::default())
 }
 
 fn start_on_network_with_dns(routing: Routing, local_dns: &[&str]) -> Scenario {
@@ -133,14 +171,33 @@ fn start_on_network_with_dns(routing: Routing, local_dns: &[&str]) -> Scenario {
         current: Some(relay_configuration("current")),
         outdated_reply: OutdatedReply::Missing,
     };
-    launch(Gateway::Unknown, relays, routing, json!({}), local_dns.iter().map(|server| server.parse().unwrap()).collect())
+    let local_dns = local_dns.iter().map(|server| server.parse().unwrap()).collect();
+    launch(Gateway::Unknown, relays, routing, json!({}), local_dns, Adaptive::default())
 }
 
 fn start_behind(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: Value) -> Scenario {
-    launch(gateway, relays, routing, server_overrides, vec![])
+    launch(gateway, relays, routing, server_overrides, vec![], Adaptive::default())
 }
 
-fn launch(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: Value, local_dns: Vec<IpAddr>) -> Scenario {
+/// A pairing that connected from home before, so the daemon knows the console's network and how it looks there.
+fn start_adaptive(adaptive: Adaptive) -> Scenario {
+    let relays = Relays {
+        remembered: None,
+        current: Some(relay_configuration("current")),
+        outdated_reply: OutdatedReply::Missing,
+    };
+    let peer = json!({"is_master": true, "candidates": [{"type": "iface", "addr": format!("{CONSOLE}:4500")}]});
+    launch(Gateway::Unknown, relays, Routing::Full, json!({"peer_desc": peer}), vec![], adaptive)
+}
+
+fn launch(
+    gateway: Gateway,
+    relays: Relays,
+    routing: Routing,
+    server_overrides: Value,
+    local_dns: Vec<IpAddr>,
+    adaptive: Adaptive,
+) -> Scenario {
     let console = Arc::new(ConsoleState::default());
     let mut answer = Value::Null;
     let configuration = relays.current.clone().map_or(Value::Null, |current| {
@@ -178,6 +235,8 @@ fn launch(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: 
     let dns = Arc::new(Mutex::new(local_dns));
     let route_updates = Arc::new(AtomicUsize::new(0));
     let gateway = Arc::new(Mutex::new(gateway));
+    let is_home = Arc::new(AtomicBool::new(adaptive.is_home));
+    let detached = Arc::new(AtomicUsize::new(0));
     let mut host = FakeHost {
         device,
         plans: Arc::clone(&plans),
@@ -186,15 +245,42 @@ fn launch(gateway: Gateway, relays: Relays, routing: Routing, server_overrides: 
         dns: Arc::clone(&dns),
         route_updates: Arc::clone(&route_updates),
         gateway: Arc::clone(&gateway),
+        is_home: Arc::clone(&is_home),
+        detached: Arc::clone(&detached),
     };
     let settings = settings(&broker.url, routing);
     let (relays, facts) = (settings.relays.clone(), settings.facts.clone());
+    settings.adaptive.store(adaptive.is_on, Ordering::SeqCst);
+    let switch = settings.adaptive.clone();
+    if adaptive.is_on || adaptive.is_home {
+        let console = vec![CONSOLE.parse().unwrap()];
+        let known = ConsoleFacts { lan_addresses: console, seen: facts::now(), ..ConsoleFacts::default() };
+        facts.learn(&session(), known);
+        facts.confirm(&session(), Fingerprint { ttl: Some(64), name: None, mac: Some(CONSOLE_MAC) });
+    }
     if let Some(remembered) = remembered {
         relays.remember(&session(), remembered);
     }
     let shared = status.clone();
     let client = std::thread::spawn(move || run(&settings, &mut host, &shared, stop));
-    Scenario { applications, console, plans, mtu, network_changed, dns, route_updates, gateway, status, stop, client, relays, facts }
+    Scenario {
+        applications,
+        console,
+        plans,
+        mtu,
+        network_changed,
+        dns,
+        route_updates,
+        gateway,
+        status,
+        stop,
+        client,
+        relays,
+        facts,
+        is_home,
+        detached,
+        adaptive: switch,
+    }
 }
 
 fn packet(destination: [u8; 4], marker: u8) -> Vec<u8> {
@@ -240,6 +326,25 @@ impl Scenario {
 
     fn wait_connected(&self) {
         self.wait_until(10, |scenario| scenario.status.lock().unwrap().state == "connected");
+    }
+
+    fn wait_for(&self, limit: u64, state: &str) {
+        self.wait_until(limit, |scenario| scenario.state() == state);
+    }
+
+    fn move_home(&self, is_home: bool) {
+        self.is_home.store(is_home, Ordering::SeqCst);
+        self.network_changed.store(true, Ordering::SeqCst);
+    }
+
+    fn connections(&self) -> usize {
+        self.console.connections.load(Ordering::SeqCst)
+    }
+
+    fn assert_suspended(&self) {
+        let status = self.status.lock().unwrap().clone();
+        assert_eq!(status.state, "suspended");
+        assert_eq!((status.endpoint, status.address, status.ipv6_address, status.mtu), (None, None, None, 0));
     }
 
     fn finish(self) {
@@ -367,6 +472,8 @@ fn a_failed_attempt_keeps_the_remembered_relays() {
         dns: Arc::default(),
         route_updates: Arc::default(),
         gateway: Arc::default(),
+        is_home: Arc::default(),
+        detached: Arc::default(),
     };
     let settings = settings("http://127.0.0.1:1", Routing::Full);
     let relays = relay_configuration("current");
@@ -669,6 +776,8 @@ fn still_asks_for_connection_without_stun_server() {
         dns: Arc::default(),
         route_updates: Arc::default(),
         gateway: Arc::default(),
+        is_home: Arc::default(),
+        detached: Arc::default(),
     };
     let settings = settings(&broker.url, Routing::Full);
     let stop: &'static AtomicBool = Box::leak(Box::default());
@@ -701,5 +810,100 @@ fn measures_encryption_throughput() {
     }
     let gigabits = |bytes: u64| bytes as f64 * 8.0 / 5e9;
     println!("sent {:.2} Gbit/s, returned {:.2} Gbit/s", gigabits(sent), gigabits(returned));
+    scenario.finish();
+}
+
+#[test]
+fn starts_suspended_at_home() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: true });
+    scenario.wait_for(10, "suspended");
+    scenario.assert_suspended();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(scenario.state(), "suspended");
+    assert_eq!(scenario.connections(), 0);
+    assert!(scenario.plans.lock().unwrap().is_empty());
+    scenario.finish();
+}
+
+#[test]
+fn suspends_when_it_arrives_home() {
+    let scenario = start_adaptive(Adaptive { is_home: false, is_on: true });
+    scenario.wait_connected();
+    assert!(scenario.round_trips([8, 8, 8, 8], 7));
+    scenario.move_home(true);
+    scenario.wait_for(15, "suspended");
+    scenario.assert_suspended();
+    assert_eq!(scenario.detached.load(Ordering::SeqCst), 1);
+    assert_eq!(scenario.connections(), 1);
+    scenario.finish();
+}
+
+#[test]
+fn resumes_when_it_leaves() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: true });
+    scenario.wait_for(10, "suspended");
+    scenario.move_home(false);
+    scenario.wait_connected();
+    assert!(scenario.round_trips([8, 8, 8, 8], 9));
+    assert_eq!(scenario.connections(), 1);
+    scenario.finish();
+}
+
+#[test]
+fn never_suspends_with_the_switch_off() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: false });
+    scenario.wait_connected();
+    scenario.move_home(true);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(scenario.state(), "connected");
+    assert_eq!(scenario.detached.load(Ordering::SeqCst), 0);
+    scenario.finish();
+}
+
+#[test]
+fn turning_the_switch_off_resumes() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: true });
+    scenario.wait_for(10, "suspended");
+    scenario.adaptive.store(false, Ordering::SeqCst);
+    scenario.wait_connected();
+    assert_eq!(scenario.connections(), 1);
+    scenario.finish();
+}
+
+#[test]
+fn turning_the_switch_on_at_home_suspends() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: false });
+    scenario.wait_connected();
+    scenario.adaptive.store(true, Ordering::SeqCst);
+    scenario.wait_for(10, "suspended");
+    assert_eq!(scenario.detached.load(Ordering::SeqCst), 1);
+    scenario.finish();
+}
+
+#[test]
+fn does_not_flap_on_a_wifi_roam() {
+    let scenario = start_adaptive(Adaptive { is_home: true, is_on: true });
+    scenario.wait_for(10, "suspended");
+    for _ in 0..3 {
+        scenario.move_home(true);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(scenario.state(), "suspended");
+    }
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(scenario.state(), "suspended");
+    assert_eq!(scenario.connections(), 0);
+    scenario.finish();
+}
+
+#[test]
+fn stays_connected_elsewhere_on_a_network_that_reuses_the_console_address() {
+    let scenario = start_adaptive(Adaptive { is_home: false, is_on: true });
+    scenario.wait_connected();
+    scenario.is_home.store(true, Ordering::SeqCst);
+    scenario.facts.confirm(&session(), Fingerprint { ttl: Some(64), name: None, mac: Some([2, 0, 0, 0, 0, 1]) });
+    scenario.network_changed.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(scenario.state(), "connected");
+    assert_eq!(scenario.detached.load(Ordering::SeqCst), 0);
     scenario.finish();
 }

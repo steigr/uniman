@@ -254,3 +254,32 @@ fn foreground_connection_follows_adaptive_too() {
     request(&path, &adaptive("t", true)).unwrap();
     assert!(switch.adaptive.load(Ordering::SeqCst));
 }
+
+#[test]
+fn down_ends_a_suspended_connection() {
+    let path = socket_path("suspended");
+    let (stop, terminated) = (flag(), flag());
+    let switch = Arc::new(Switch::daemon(stop));
+    let _server = serve(&path, switch.clone()).unwrap();
+    let daemon_switch = switch.clone();
+    let daemon = std::thread::spawn(move || {
+        keep_connecting(&daemon_switch, terminated, |_| {
+            daemon_switch.status.lock().unwrap().state = "suspended";
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        });
+    });
+    let mut adaptive_connection = connection(&[]);
+    adaptive_connection.session.adaptive = true;
+    request(&path, &Request::Up(adaptive_connection)).unwrap();
+    wait_for_state(&path, "suspended");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(request(&path, &Request::Status).unwrap()["state"], "suspended");
+    request(&path, &Request::Down).unwrap();
+    wait_for_state(&path, "stopped");
+    terminated.store(true, Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
+    daemon.join().unwrap();
+}
