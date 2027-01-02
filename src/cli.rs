@@ -11,6 +11,8 @@ uniman - fast UniFi Teleport client
   uniman up --route <CIDR>...                   connect, only the given networks
   uniman up --private-ipv4 --private-ipv6       connect, only private networks
   uniman status                                 show the connection
+  uniman adaptive on|off                        suspend the tunnel inside the console's network, or never
+  uniman adaptive                               show whether that is on or off for the pairing
   uniman down                                   disconnect
   sudo uniman uninstall                         remove the background service
 
@@ -22,6 +24,8 @@ options:
   --private-ipv6     private IPv6 networks (fd00::/8) through the tunnel
   --dns <domain>     with networks: resolve this domain through the console (repeatable)
   --session <path>   session file (default ~/.config/uniman/session.json)
+
+Adaptive connection is off after pairing. It belongs to the pairing and reaches a running connection at once.
 ";
 
 #[derive(Debug)]
@@ -35,6 +39,8 @@ pub struct UpOptions {
 pub enum Command {
     Pair { invite: String, session: Option<PathBuf> },
     Up(UpOptions),
+    /// `on` is `None` to show the value instead of changing it.
+    Adaptive { on: Option<bool>, session: Option<PathBuf> },
     Down,
     Status,
     Daemon,
@@ -47,7 +53,7 @@ pub enum Command {
 pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String> {
     let command = arguments.next();
     let is_up = command.as_deref() == Some("up");
-    let accepts_session = is_up || command.as_deref() == Some("pair");
+    let accepts_session = is_up || matches!(command.as_deref(), Some("pair" | "adaptive"));
     let mut positional = vec![];
     let (mut networks, mut dns_domains, mut session) = (Vec::<Cidr>::new(), vec![], None);
     while let Some(argument) = arguments.next() {
@@ -72,6 +78,11 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Str
             let routing = if networks.is_empty() { Routing::Full } else { Routing::Split(networks) };
             Ok(Command::Up(UpOptions { routing, dns_domains, session }))
         }
+        (Some("adaptive"), []) => Ok(Command::Adaptive { on: None, session }),
+        (Some("adaptive"), [value]) if value == "on" || value == "off" => {
+            Ok(Command::Adaptive { on: Some(value == "on"), session })
+        }
+        (Some("adaptive"), _) => Err("adaptive takes on, off or nothing".into()),
         (Some("down"), []) => Ok(Command::Down),
         (Some("status"), []) => Ok(Command::Status),
         (Some("daemon"), []) => Ok(Command::Daemon),

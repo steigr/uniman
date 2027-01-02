@@ -9,7 +9,7 @@ use uniman::session::Session;
 const NOW: u64 = 1_800_000_000;
 
 fn pairing(token: &str) -> Session {
-    Session { token: token.into(), secret: "s".into() }
+    Session { token: token.into(), secret: "s".into(), adaptive: false }
 }
 
 fn ips(texts: &[&str]) -> Vec<IpAddr> {

@@ -13,7 +13,7 @@ fn broker(url: &str) -> Broker {
 }
 
 fn session() -> Session {
-    Session { token: "tok+/=".into(), secret: "sec".into() }
+    Session { token: "tok+/=".into(), secret: "sec".into(), adaptive: false }
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn pairs_after_pending_polls_and_releases_request() {
         _ => (204, String::new()),
     }));
     let paired = broker(&fake.url).pair("123e4567-e89b-12d3-a456-426614174000", "mac").unwrap();
-    assert_eq!(paired, Session { token: "a".into(), secret: "b".into() });
+    assert_eq!(paired, Session { token: "a".into(), secret: "b".into(), adaptive: false });
     let requests = fake.requests.lock().unwrap();
     assert_eq!(requests.len(), 6);
     assert!(requests[5].starts_with("DELETE /teleport/r1?token="));

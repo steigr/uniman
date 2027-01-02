@@ -166,7 +166,7 @@ fn carrier_grade_nat_does_not_prove_anything() {
 #[test]
 fn stale_facts_know_nothing() {
     let store = FactStore::default();
-    let session = Session { token: "t".into(), secret: "s".into() };
+    let session = Session { token: "t".into(), secret: "s".into(), adaptive: false };
     store.learn(&session, ConsoleFacts { seen: 1_000, ..known_console() });
     let stale = store.recall(&session, 1_000 + LIFETIME + 1);
     assert_eq!(Case { facts: stale, ..Case::at_home(console()) }.weigh(), Round::Unknown);

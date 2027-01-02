@@ -40,6 +40,7 @@ fn execute(command: Command) -> Result<(), String> {
     match command {
         Command::Pair { invite, session } => pair(&invite, session),
         Command::Up(options) => up(options),
+        Command::Adaptive { on, session } => adaptive(on, session),
         Command::Down => down(),
         Command::Status => status(),
         Command::Daemon => daemon(),
@@ -90,9 +91,30 @@ fn up(options: UpOptions) -> Result<(), String> {
     let _server = control::serve(&socket(), switch.clone()).map_err(|error| error.to_string())?;
     recover();
     record_traffic(&switch);
+    switch.adopt(&connection);
     let outcome = connect(connection, &switch, &Arc::default(), &open_facts());
     switch.save_traffic();
     outcome
+}
+
+fn adaptive(on: Option<bool>, path: Option<PathBuf>) -> Result<(), String> {
+    let path = session_path(path)?;
+    let mut session = session::load(&path)
+        .map_err(|error| format!("cannot read {}: {error}; run uniman pair first", path.display()))?;
+    if let Some(on) = on {
+        if is_root() {
+            return Err("run adaptive without sudo, the session belongs to your user".into());
+        }
+        session.adaptive = on;
+        session::save(&path, &session).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+        match ask(&Request::Adaptive { token: session.token, on }) {
+            Ok(_) => {}
+            Err(error) if error == NOT_RUNNING => {}
+            Err(error) => return Err(format!("saved, but the running connection did not take it: {error}")),
+        }
+    }
+    println!("{}", if session.adaptive { "on" } else { "off" });
+    Ok(())
 }
 
 fn daemon() -> Result<(), String> {
@@ -134,6 +156,7 @@ fn connect(
         dns_domains: if is_full { vec![] } else { connection.dns_domains },
         relays: relays.clone(),
         facts: facts.clone(),
+        adaptive: switch.adaptive.clone(),
     };
     run(&settings, &mut SystemHost::default(), &switch.status, &STOP)
 }

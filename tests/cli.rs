@@ -69,3 +69,15 @@ fn private_networks_combine_with_routes() {
     assert_eq!(networks.iter().map(ToString::to_string).collect::<Vec<_>>(), ["fd00::/8"]);
     assert!(parsed("down --private-ipv4").is_err());
 }
+
+#[test]
+fn adaptive_shows_or_switches_the_pairing() {
+    assert!(matches!(parsed("adaptive"), Ok(Command::Adaptive { on: None, session: None })));
+    assert!(matches!(parsed("adaptive on"), Ok(Command::Adaptive { on: Some(true), .. })));
+    let Ok(Command::Adaptive { on, session }) = parsed("adaptive off --session /tmp/s.json") else { panic!() };
+    assert_eq!((on, session.unwrap().to_str()), (Some(false), Some("/tmp/s.json")));
+    assert!(parsed("adaptive maybe").is_err());
+    assert!(parsed("adaptive on off").is_err());
+    assert!(parsed("adaptive --route 10.0.0.0/8").is_err());
+    assert!(parsed("up --adaptive").is_err());
+}

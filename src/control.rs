@@ -35,6 +35,8 @@ pub enum Request {
     Traffic,
     Down,
     Up(Connection),
+    /// Changes whether the connection of the pairing with this token may be suspended inside the console's network.
+    Adaptive { token: String, on: bool },
 }
 
 pub struct Switch {
@@ -45,6 +47,9 @@ pub struct Switch {
     is_daemon: bool,
     traffic: Mutex<Traffic>,
     traffic_file: Mutex<Option<PathBuf>>,
+    running: Mutex<Option<String>>,
+    /// Whether the connection being run may be suspended inside the console's network; it follows `Adaptive`.
+    pub adaptive: Arc<AtomicBool>,
 }
 
 impl Switch {
@@ -66,6 +71,8 @@ impl Switch {
             is_daemon,
             traffic: Mutex::default(),
             traffic_file: Mutex::default(),
+            running: Mutex::default(),
+            adaptive: Arc::default(),
         }
     }
 
@@ -120,10 +127,27 @@ impl Switch {
                 return None;
             }
             if let Some(connection) = wanted.take() {
+                self.adopt(&connection);
                 self.stop.store(false, Ordering::SeqCst);
                 return (!terminated.load(Ordering::SeqCst)).then_some(connection);
             }
             wanted = self.changed.wait_timeout(wanted, IDLE_CHECK).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Records `connection` as the one being run, so that `Adaptive` requests for its pairing reach it.
+    pub fn adopt(&self, connection: &Connection) {
+        *lock(&self.running) = Some(connection.session.token.clone());
+        self.adaptive.store(connection.session.adaptive, Ordering::SeqCst);
+    }
+
+    fn set_adaptive(&self, token: &str, on: bool) {
+        let mut wanted = lock(&self.wanted);
+        if let Some(connection) = wanted.as_mut().filter(|connection| connection.session.token == token) {
+            connection.session.adaptive = on;
+        }
+        if lock(&self.running).as_deref() == Some(token) {
+            self.adaptive.store(on, Ordering::SeqCst);
         }
     }
 
@@ -138,6 +162,10 @@ impl Switch {
             Request::Up(_) if !self.is_daemon => Err("uniman is already running in a terminal".into()),
             Request::Up(connection) => {
                 self.replace_wanted(Some(connection), "negotiating");
+                Ok(json!({}))
+            }
+            Request::Adaptive { token, on } => {
+                self.set_adaptive(&token, on);
                 Ok(json!({}))
             }
             Request::Down => {

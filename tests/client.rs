@@ -78,7 +78,7 @@ struct Scenario {
 }
 
 fn session() -> Session {
-    Session { token: "t".into(), secret: "s".into() }
+    Session { token: "t".into(), secret: "s".into(), adaptive: false }
 }
 
 fn settings(broker_url: &str, routing: Routing) -> Settings {
@@ -90,6 +90,7 @@ fn settings(broker_url: &str, routing: Routing) -> Settings {
         dns_domains: vec![],
         relays: Arc::default(),
         facts: Arc::default(),
+        adaptive: Arc::default(),
     }
 }
 
@@ -337,7 +338,7 @@ fn remembers_the_relay_configuration_after_connecting() {
     assert_eq!(scenario.relays.recall(&session()), None);
     scenario.wait_connected();
     assert_eq!(scenario.relays.recall(&session()).unwrap()[0]["username"], "current");
-    let someone_else = Session { token: "other".into(), secret: "s".into() };
+    let someone_else = Session { token: "other".into(), secret: "s".into(), adaptive: false };
     assert_eq!(scenario.relays.recall(&someone_else), None);
     scenario.finish();
 }
