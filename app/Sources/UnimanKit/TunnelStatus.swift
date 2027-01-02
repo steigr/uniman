@@ -1,7 +1,27 @@
 import Foundation
 
-public enum TunnelState: String, Decodable {
+public enum TunnelState: Decodable, Equatable {
     case stopped, negotiating, handshaking, connected, recovering, waiting, offline, failed
+    /// A state from a newer service. It is shown as busy, so the connection can still be ended.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        self = switch rawValue {
+        case "stopped": .stopped
+        case "negotiating": .negotiating
+        case "handshaking": .handshaking
+        case "connected": .connected
+        case "recovering": .recovering
+        case "waiting": .waiting
+        case "offline": .offline
+        case "failed": .failed
+        default: .unknown(rawValue)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
 
     public var isActive: Bool { self != .stopped && self != .failed }
 }

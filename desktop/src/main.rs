@@ -3,7 +3,7 @@
 mod model;
 mod text;
 
-use model::{Preferences, Service, last_line, only_owner_can_change};
+use model::{Look, Preferences, Service, last_line, only_owner_can_change};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -24,6 +24,7 @@ const PANEL_WIDTH: f64 = 352.0;
 struct Snapshot {
     service: Service,
     status: Option<Value>,
+    look: Look,
     is_paired: bool,
 }
 
@@ -32,11 +33,11 @@ fn snapshot(app: AppHandle) -> Snapshot {
     let answer = request(&socket(), &Request::Status);
     let service = Service::from_answer(&answer, bundled_build().as_deref());
     let status = answer.ok();
-    let state = status.as_ref().and_then(|status| status["state"].as_str());
+    let look = Look::of(status.as_ref().and_then(|status| status["state"].as_str()));
     if let Some(tray) = app.tray_by_id(TRAY) {
-        let _ = tray.set_icon(Some(icon(state)));
+        let _ = tray.set_icon(Some(icon(look)));
     }
-    Snapshot { service, status, is_paired: session().is_some_and(|path| path.exists()) }
+    Snapshot { service, status, look, is_paired: session().is_some_and(|path| path.exists()) }
 }
 
 #[tauri::command]
@@ -126,12 +127,12 @@ fn socket() -> PathBuf {
     std::env::var_os("UNIMAN_SOCKET").map_or_else(|| "/var/run/uniman.sock".into(), PathBuf::from)
 }
 
-fn icon(state: Option<&str>) -> Image<'static> {
-    match state {
-        Some("connected") => include_image!("icons/connected.png"),
-        Some("failed") => include_image!("icons/failed.png"),
-        None | Some("stopped") => include_image!("icons/stopped.png"),
-        Some(_) => include_image!("icons/busy.png"),
+fn icon(look: Look) -> Image<'static> {
+    match look {
+        Look::Connected => include_image!("icons/connected.png"),
+        Look::Failed => include_image!("icons/failed.png"),
+        Look::Idle => include_image!("icons/stopped.png"),
+        Look::Busy => include_image!("icons/busy.png"),
     }
 }
 
@@ -147,7 +148,7 @@ fn add_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", text("open"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", text("quit"), true, None::<&str>)?;
     TrayIconBuilder::with_id(TRAY)
-        .icon(icon(None))
+        .icon(icon(Look::Idle))
         .tooltip("Uniman")
         .menu(&Menu::with_items(app, &[&open, &quit])?)
         .on_menu_event(|app, event| match event.id().as_ref() {

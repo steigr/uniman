@@ -28,6 +28,28 @@ impl Service {
     }
 }
 
+/// How the tray icon and the panel show the service's state. A state that a newer service reports looks busy, so
+/// the panel still offers to disconnect.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    Idle,
+    Busy,
+    Connected,
+    Failed,
+}
+
+impl Look {
+    pub fn of(state: Option<&str>) -> Self {
+        match state {
+            Some("connected") => Self::Connected,
+            Some("failed") => Self::Failed,
+            None | Some("stopped") => Self::Idle,
+            Some(_) => Self::Busy,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -140,6 +162,20 @@ mod tests {
         assert_eq!(Service::from_answer(&Err(Error::from(ErrorKind::NotFound)), None), Service::Missing);
         assert_eq!(Service::from_answer(&Err(Error::from(ErrorKind::ConnectionRefused)), None), Service::Missing);
         assert_eq!(Service::from_answer(&Err(Error::from(ErrorKind::PermissionDenied)), None), Service::Forbidden);
+    }
+
+    #[test]
+    fn a_state_of_a_newer_service_looks_busy() {
+        assert_eq!(Look::of(Some("suspended")), Look::Busy);
+        assert_eq!(Look::of(Some("negotiating")), Look::Busy);
+        assert_eq!(Look::of(Some("connected")), Look::Connected);
+        assert_eq!(Look::of(Some("failed")), Look::Failed);
+        assert_eq!(Look::of(Some("stopped")), Look::Idle);
+        assert_eq!(Look::of(None), Look::Idle);
+        let status = serde_json::json!({"version": uniman::VERSION, "state": "suspended", "mtu": 0});
+        assert_eq!(Service::from_answer(&Ok(status.clone()), None), Service::Ready);
+        assert_eq!(Look::of(status["state"].as_str()), Look::Busy);
+        assert_eq!(serde_json::to_value(Look::Busy).unwrap(), "busy");
     }
 
     #[test]

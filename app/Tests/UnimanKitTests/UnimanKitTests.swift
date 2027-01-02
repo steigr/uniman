@@ -16,6 +16,23 @@ final class TunnelStatusTests: XCTestCase {
         XCTAssertNil(status.build)
     }
 
+    func testDecodesAStateOfANewerServiceAsBusy() throws {
+        let json = #"{"version":"0.3.0","state":"suspended","mtu":0,"received_bytes":0,"sent_bytes":0}"#
+        let status = try TunnelStatus.decode(Data(json.utf8))
+        XCTAssertEqual(status.state, .unknown("suspended"))
+        XCTAssertTrue(status.state.isActive)
+        XCTAssertEqual(TunnelState(rawValue: "connected"), .connected)
+    }
+
+    @MainActor
+    func testStateOfANewerServiceLooksBusyInTheMenuBar() throws {
+        let model = TunnelModel(socketPath: "/nonexistent", executable: URL(fileURLWithPath: "/nonexistent"),
+                                sessionFile: URL(fileURLWithPath: "/nonexistent"), version: "0.3.0")
+        model.status = try TunnelStatus.decode(Data(
+            #"{"version":"0.3.0","state":"suspended","mtu":0,"received_bytes":0,"sent_bytes":0}"#.utf8))
+        XCTAssertEqual(model.symbol, "shield.lefthalf.filled")
+    }
+
     func testServiceFromAnotherBuildIsRebuilt() throws {
         let status = { (build: String?) in
             try TunnelStatus.decode(Data(#"{"version":"0.1.4","state":"stopped","mtu":0,"received_bytes":0,"sent_bytes":0,"build":\#(build.map { "\"\($0)\"" } ?? "null")}"#.utf8))
@@ -54,7 +71,7 @@ final class TunnelStatusTests: XCTestCase {
     func testOnlyRestingStatesAreInactive() {
         XCTAssertFalse(TunnelState.stopped.isActive)
         XCTAssertFalse(TunnelState.failed.isActive)
-        for state in [TunnelState.negotiating, .handshaking, .connected, .recovering, .waiting, .offline] {
+        for state in [TunnelState.negotiating, .handshaking, .connected, .recovering, .waiting, .offline, .unknown("new")] {
             XCTAssertTrue(state.isActive)
         }
     }

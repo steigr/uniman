@@ -28,6 +28,7 @@
 "Setting up the tunnel…" = "Setting up the tunnel…";
 "Recovering the connection…" = "Recovering the connection…";
 "Retrying shortly…" = "Retrying shortly…";
+"Working on the connection…" = "Working on the connection…";
 "Waiting for the network…" = "Waiting for the network…";
 "Couldn’t connect" = "Couldn’t connect";
 "Disconnected" = "Disconnected";

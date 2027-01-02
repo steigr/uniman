@@ -224,6 +224,7 @@ public struct PanelView: View {
         case .offline: localized("Waiting for the network…")
         case .failed: localized("Couldn’t connect")
         case .stopped: localized("Disconnected")
+        case .unknown: localized("Working on the connection…")
         case .none: localized("The service isn’t running")
         }
     }

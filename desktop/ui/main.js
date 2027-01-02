@@ -32,14 +32,14 @@ function show(id, isVisible) {
 
 function render() {
   if (!snapshot) return;
-  const { service, status, is_paired: isPaired } = snapshot;
+  const { service, status, look, is_paired: isPaired } = snapshot;
   const state = status?.state;
   const isActive = Boolean(state) && state !== "stopped" && state !== "failed";
   const isReady = service === "ready" || service === "rebuilt";
   const hasTunnel = state === "connected" || state === "recovering";
 
-  document.body.dataset.look = ["connected", "failed"].includes(state) ? state : isActive ? "busy" : "idle";
-  element("title").textContent = text[states.includes(state) ? state : "not_running"];
+  document.body.dataset.look = look;
+  element("title").textContent = text[states.includes(state) ? state : state ? "working" : "not_running"];
   show("spinner", isBusy);
 
   show("install", service === "missing" || service === "outdated");
