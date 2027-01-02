@@ -32,6 +32,20 @@ pub struct ConsoleFacts {
     pub public_addresses: Vec<IpAddr>,
     /// When the console told us, in seconds since the Unix epoch.
     pub seen: u64,
+    /// How the console looked on its own link, once the computer was found inside its network.
+    #[serde(default)]
+    pub fingerprint: Option<Fingerprint>,
+}
+
+/// What the console showed of itself when it answered on the link: harder to fake together than any one of them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fingerprint {
+    /// The TTL its answers arrived with, 64 for the Linux of UniFi OS.
+    pub ttl: Option<u8>,
+    /// The name its DNS gave its own address.
+    pub name: Option<String>,
+    /// The hardware address of its LAN interface.
+    pub mac: Option<[u8; 6]>,
 }
 
 impl ConsoleFacts {
@@ -120,13 +134,33 @@ impl FactStore {
     }
 
     /// Replaces what is known about `session`'s console, forgets pairings not used for too long and saves the rest.
-    pub fn learn(&self, session: &Session, facts: ConsoleFacts) {
+    /// Keeps the fingerprint learned before: a negotiation says nothing about how the console looks on its link.
+    pub fn learn(&self, session: &Session, mut facts: ConsoleFacts) {
         let mut pairings = self.lock();
         let now = facts.seen;
-        pairings.insert(key(session), facts);
+        let key = key(session);
+        if facts.fingerprint.is_none() {
+            facts.fingerprint = pairings.get(&key).and_then(|known| known.fingerprint.clone());
+        }
+        pairings.insert(key, facts);
         pairings.retain(|_, facts| facts.at(now).is_some());
+        self.save(&pairings);
+    }
+
+    /// Records how `session`'s console looked on its link, once the computer was found inside its network.
+    pub fn confirm(&self, session: &Session, fingerprint: Fingerprint) {
+        let mut pairings = self.lock();
+        let Some(facts) = pairings.get_mut(&key(session)) else { return };
+        if facts.fingerprint.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        facts.fingerprint = Some(fingerprint);
+        self.save(&pairings);
+    }
+
+    fn save(&self, pairings: &BTreeMap<String, ConsoleFacts>) {
         if let Some(file) = &self.file
-            && let Err(error) = save(file, &pairings)
+            && let Err(error) = save(file, pairings)
         {
             log!("cannot save {}: {error}", file.display());
         }

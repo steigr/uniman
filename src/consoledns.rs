@@ -23,12 +23,12 @@ const MISSES: u32 = 3;
 const HURRIED_QUESTIONS: u32 = 5;
 
 /// What one of the console's DNS addresses answered.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
-    /// It named its own address. `ttl` is the TTL the answer arrived with, where the system tells. `is_steady` says
-    /// whether the record came with the same TTL as the one before: a resolver answering from its own records keeps
-    /// it fixed, one answering from a cache counts it down. None until there were two answers.
-    Match { ttl: Option<u8>, is_steady: Option<bool> },
+    /// It named its own address `name`. `ttl` is the TTL the answer arrived with, where the system tells.
+    /// `is_steady` says whether the record came with the same TTL as the one before: a resolver answering from its
+    /// own records keeps it fixed, one answering from a cache counts it down. None until there were two answers.
+    Match { name: String, ttl: Option<u8>, is_steady: Option<bool> },
     /// It answered, but did not know a name for its own address.
     Mismatch { ttl: Option<u8> },
     /// Answered before, but the last questions went unanswered.
@@ -37,7 +37,7 @@ pub enum Answer {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DnsSighting {
     pub server: IpAddr,
     pub answer: Answer,
@@ -45,10 +45,15 @@ pub struct DnsSighting {
     pub is_uplink_dns: bool,
 }
 
-/// What a reply says about the server: whether it named the address, and the TTL of the name's record.
-pub fn names(reply: &Reply) -> Option<u32> {
-    let named = reply.records.iter().find(|record| record.kind == PTR && matches!(record.value, Value::Name(_)));
-    named.filter(|_| reply.code == NO_ERROR).map(|record| record.ttl)
+/// The name a reply gives the address and the TTL of its record, if it names it.
+pub fn names(reply: &Reply) -> Option<(String, u32)> {
+    if reply.code != NO_ERROR {
+        return None;
+    }
+    reply.records.iter().find_map(|record| match &record.value {
+        Value::Name(name) if record.kind == PTR => Some((name.clone(), record.ttl)),
+        _ => None,
+    })
 }
 
 pub struct ConsoleDns {
@@ -70,10 +75,10 @@ struct Probe {
     latest: Option<Latest>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Latest {
     ttl: Option<u8>,
-    record_ttl: Option<u32>,
+    named: Option<(String, u32)>,
     is_steady: Option<bool>,
 }
 
@@ -131,10 +136,10 @@ impl ConsoleDns {
                 if !probe.watch.answer(id ^ probe.mask, now) {
                     continue;
                 }
-                let record_ttl = names(&reply);
-                let previous = probe.latest.and_then(|latest| latest.record_ttl);
-                let is_steady = previous.zip(record_ttl).map(|(previous, current)| previous == current);
-                probe.latest = Some(Latest { ttl, record_ttl, is_steady });
+                let named = names(&reply);
+                let previous = probe.latest.as_ref().and_then(|latest| latest.named.as_ref()).map(|(_, ttl)| *ttl);
+                let is_steady = previous.zip(named.as_ref()).map(|(previous, (_, current))| previous == *current);
+                probe.latest = Some(Latest { ttl, named, is_steady });
             }
             let is_hurried = probe.latest.is_none() && probe.sent < HURRIED_QUESTIONS;
             probe.watch.set_interval(if is_hurried { HURRIED_MS } else { INTERVAL_MS });
@@ -153,9 +158,11 @@ impl ConsoleDns {
         let now = self.now();
         let answer = |server: IpAddr| {
             let Some(probe) = self.probes.iter().find(|probe| probe.server == server) else { return Answer::Unknown };
-            match (probe.watch.verdict(now), probe.latest) {
-                (Verdict::Reachable, Some(Latest { ttl, record_ttl: Some(_), is_steady })) => Answer::Match { ttl, is_steady },
-                (Verdict::Reachable, Some(Latest { ttl, record_ttl: None, .. })) => Answer::Mismatch { ttl },
+            match (probe.watch.verdict(now), &probe.latest) {
+                (Verdict::Reachable, Some(Latest { ttl, named: Some((name, _)), is_steady })) => {
+                    Answer::Match { name: name.clone(), ttl: *ttl, is_steady: *is_steady }
+                }
+                (Verdict::Reachable, Some(Latest { ttl, named: None, .. })) => Answer::Mismatch { ttl: *ttl },
                 (Verdict::Unreachable, _) => Answer::Unreachable,
                 _ => Answer::Unknown,
             }
