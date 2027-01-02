@@ -406,3 +406,32 @@ fn lowest_metric<'a>(routes: impl Iterator<Item = (u32, &'a str, Option<IpAddr>)
         .min_by_key(|(metric, interface, _)| (*metric, *interface))
         .map(|(_, interface, gateway)| (interface.to_owned(), gateway))
 }
+
+/// The hardware address macOS's `arp -n` lists for `ip` on `interface`. It writes each byte without a leading zero.
+pub fn arp_mac(output: &str, ip: Ipv4Addr, interface: &str) -> Option<[u8; 6]> {
+    let wanted = format!("({ip})");
+    output.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|word| *word == wanted)?;
+        let is_here = words.get(at + 1) == Some(&"at") && words.get(at + 3) == Some(&"on") && words.get(at + 4) == Some(&interface);
+        is_here.then(|| mac(words[at + 2])).flatten()
+    })
+}
+
+/// The hardware address Linux's /proc/net/arp holds for `ip` on `interface`, if the entry is complete.
+pub fn proc_arp_mac(table: &str, ip: Ipv4Addr, interface: &str) -> Option<[u8; 6]> {
+    const COMPLETE: u32 = 0x2;
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [address, _, flags, hardware, _, device] = fields[..] else { return None };
+        let flags = u32::from_str_radix(flags.trim_start_matches("0x"), 16).ok()?;
+        let is_here = address.parse() == Ok(ip) && device == interface && flags & COMPLETE != 0;
+        is_here.then(|| mac(hardware)).flatten()
+    })
+}
+
+fn mac(text: &str) -> Option<[u8; 6]> {
+    let bytes: Vec<u8> = text.split(':').map(|part| u8::from_str_radix(part, 16).ok()).collect::<Option<_>>()?;
+    let bytes: [u8; 6] = bytes.try_into().ok()?;
+    (bytes != [0; 6]).then_some(bytes)
+}

@@ -23,6 +23,7 @@ fn console() -> ConsoleFacts {
         dns: vec![ip("192.168.1.1")],
         public_addresses: vec![ip("203.0.113.7")],
         seen: 0,
+        fingerprint: None,
     }
 }
 

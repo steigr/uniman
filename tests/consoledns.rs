@@ -23,7 +23,7 @@ fn ptr(ttl: u32) -> Record {
 
 #[test]
 fn only_a_name_for_the_address_counts() {
-    assert_eq!(names(&reply(NO_ERROR, vec![ptr(0)])), Some(0));
+    assert_eq!(names(&reply(NO_ERROR, vec![ptr(0)])), Some(("unifi".into(), 0)));
     assert_eq!(names(&reply(NO_ERROR, vec![])), None);
     assert_eq!(names(&reply(NAME_ERROR, vec![ptr(0)])), None);
     assert_eq!(names(&reply(NO_ERROR, vec![Record { kind: PTR, ttl: 0, value: Value::Other }])), None);
@@ -70,7 +70,7 @@ fn a_server_on_the_link_that_knows_its_own_name_matches() {
     assert!(dns.follow_on(&[local, elsewhere], &[network("127.0.0.0/8")], Uplink::default()));
     assert!(!dns.follow_on(&[local, elsewhere], &[network("127.0.0.0/8")], Uplink::default()));
     let sightings = ask_until_answered(&mut dns, &[local]);
-    assert_eq!(sightings[0], DnsSighting { server: local, answer: Answer::Match { ttl: Some(64), is_steady: None }, is_uplink_dns: true });
+    assert_eq!(sightings[0], DnsSighting { server: local, answer: Answer::Match { name: "unifi".into(), ttl: Some(64), is_steady: None }, is_uplink_dns: true });
     assert_eq!(sightings[1], DnsSighting { server: elsewhere, answer: Answer::Unknown, is_uplink_dns: false });
 }
 

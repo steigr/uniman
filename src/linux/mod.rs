@@ -8,6 +8,7 @@ use crate::consoledns::{ConsoleDns, DnsSighting};
 use crate::onlink::{ConsoleWatch, Sighting};
 use crate::public::NatPmp;
 use crate::system::{
+    proc_arp_mac,
     ip_commands, ip_route_commands, linux_default_route_links,
     linux_default_route_v4, linux_default_route_v6, resolv_conf_servers, off_link, resolvectl_servers, route_changes,
 };
@@ -190,6 +191,11 @@ impl Host for SystemHost {
         self.nat_pmp.follow(self.gateway.unwrap_or_default(), self.uplink);
         self.nat_pmp.tick();
         self.nat_pmp.external()
+    }
+
+    fn neighbour(&mut self, ip: IpAddr) -> Option<[u8; 6]> {
+        let (IpAddr::V4(ip), Some(interface)) = (ip, &self.uplink_name) else { return None };
+        proc_arp_mac(&fs::read_to_string("/proc/net/arp").ok()?, ip, interface)
     }
 }
 

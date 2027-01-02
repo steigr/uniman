@@ -78,6 +78,12 @@ pub trait Host {
     fn external_address(&mut self) -> Option<Ipv4Addr> {
         None
     }
+    /// The hardware address the neighbour table of the uplink last returned by `uplink` holds for `ip`, which is
+    /// there once something was sent to it on the link. Only IPv4 is looked up.
+    fn neighbour(&mut self, ip: IpAddr) -> Option<[u8; 6]> {
+        let _ = ip;
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 use uniman::system::{
-    Cidr, Routing, interface_commands, ip_commands, is_required_interface_command, linux_default_interface_v4, linux_default_interface_v6,
+    Cidr, arp_mac, proc_arp_mac, Routing, interface_commands, ip_commands, is_required_interface_command, linux_default_interface_v4, linux_default_interface_v6,
     ip_route_commands, linux_default_route_links, linux_default_route_v4, linux_default_route_v6, off_link,
     physical_default_interface, physical_default_route, resolv_conf_servers, resolvectl_servers, route_changes, route_commands,
     route_delete_commands, scutil_servers,
@@ -296,4 +296,29 @@ fn finds_the_links_that_answer_every_name_besides_the_tunnel() {
     let output = "Global: no\nLink 1 (lo): no\nLink 2 (enp1s0): yes\nLink 3 (wlp2s0): yes\nLink 4 (uniman0): yes\nLink 5 (br-(test)): yes\n";
     assert_eq!(linux_default_route_links(output, "uniman0"), ["enp1s0", "wlp2s0", "br-(test)"]);
     assert!(linux_default_route_links("", "uniman0").is_empty());
+}
+
+#[test]
+fn reads_the_hardware_address_macos_lists_on_the_uplink() {
+    let output = "? (192.168.1.1) at 2:0:a:b:c:1 on en0 ifscope [ethernet]\n? (192.168.1.1) at 8a:af:30:a7:1c:a9 on en11 ifscope [ethernet]\n";
+    let ip = "192.168.1.1".parse().unwrap();
+    assert_eq!(arp_mac(output, ip, "en11"), Some([0x8a, 0xaf, 0x30, 0xa7, 0x1c, 0xa9]));
+    assert_eq!(arp_mac(output, ip, "en0"), Some([2, 0, 0x0a, 0x0b, 0x0c, 1]));
+    assert_eq!(arp_mac(output, ip, "en1"), None);
+    assert_eq!(arp_mac(output, "192.168.1.10".parse().unwrap(), "en11"), None);
+    assert_eq!(arp_mac("? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]", ip, "en0"), None);
+    assert_eq!(arp_mac("192.168.1.1 (192.168.1.1) -- no entry", ip, "en0"), None);
+}
+
+#[test]
+fn reads_complete_entries_of_the_linux_neighbour_table() {
+    let table = "IP address       HW type     Flags       HW address            Mask     Device\n\
+        192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:01     *        eth0\n\
+        192.168.1.7      0x1         0x0         00:00:00:00:00:00     *        eth0\n\
+        192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:02     *        wlan0\n";
+    let ip = "192.168.1.1".parse().unwrap();
+    assert_eq!(proc_arp_mac(table, ip, "eth0"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 1]));
+    assert_eq!(proc_arp_mac(table, ip, "wlan0"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 2]));
+    assert_eq!(proc_arp_mac(table, "192.168.1.7".parse().unwrap(), "eth0"), None);
+    assert_eq!(proc_arp_mac(table, ip, "eth1"), None);
 }

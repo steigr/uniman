@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use uniman::broker::ConnectResponse;
-use uniman::facts::{ConsoleFacts, FactStore, LIFETIME, PUBLIC_LIFETIME};
+use uniman::facts::{ConsoleFacts, FactStore, Fingerprint, LIFETIME, PUBLIC_LIFETIME};
 use uniman::session::Session;
 
 const NOW: u64 = 1_800_000_000;
@@ -31,6 +31,7 @@ fn facts(seen: u64) -> ConsoleFacts {
         dns: ips(&["192.168.1.1"]),
         public_addresses: ips(&["203.0.113.7"]),
         seen,
+        fingerprint: None,
     }
 }
 
@@ -131,6 +132,41 @@ fn starts_empty_from_a_damaged_file() {
     let store = FactStore::open(path.clone());
     assert_eq!(store.recall(&pairing("home"), NOW), None);
     store.learn(&pairing("home"), facts(NOW));
+    assert_eq!(FactStore::open(path.clone()).recall(&pairing("home"), NOW), Some(facts(NOW)));
+    std::fs::remove_file(path).unwrap();
+}
+
+fn fingerprint() -> Fingerprint {
+    Fingerprint { ttl: Some(64), name: Some("unifi".into()), mac: Some([2, 0, 0, 0, 0, 1]) }
+}
+
+#[test]
+fn a_new_negotiation_keeps_the_fingerprint() {
+    let store = FactStore::default();
+    store.learn(&pairing("home"), facts(NOW));
+    store.confirm(&pairing("home"), fingerprint());
+    store.learn(&pairing("home"), facts(NOW + 60));
+    assert_eq!(store.recall(&pairing("home"), NOW + 60).unwrap().fingerprint, Some(fingerprint()));
+}
+
+#[test]
+fn a_fingerprint_needs_facts_to_belong_to() {
+    let store = FactStore::default();
+    store.confirm(&pairing("home"), fingerprint());
+    assert_eq!(store.recall(&pairing("home"), NOW), None);
+}
+
+#[test]
+fn the_fingerprint_survives_a_restart_and_older_files_have_none() {
+    let path = file("fingerprint");
+    let _ = std::fs::remove_file(&path);
+    let store = FactStore::open(path.clone());
+    store.learn(&pairing("home"), facts(NOW));
+    store.confirm(&pairing("home"), fingerprint());
+    assert_eq!(FactStore::open(path.clone()).recall(&pairing("home"), NOW).unwrap().fingerprint, Some(fingerprint()));
+    let older = std::fs::read_to_string(&path).unwrap().replace(r#","fingerprint":{"ttl":64,"name":"unifi","mac":[2,0,0,0,0,1]}"#, "");
+    assert!(!older.contains("fingerprint"));
+    std::fs::write(&path, older).unwrap();
     assert_eq!(FactStore::open(path.clone()).recall(&pairing("home"), NOW), Some(facts(NOW)));
     std::fs::remove_file(path).unwrap();
 }
